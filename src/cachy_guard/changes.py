@@ -13,7 +13,10 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from .aur import srcinfo_fields
 from .models import AurPackage, Change, Snapshot
+from .rules import _actual_url as actual_url
+from .rules import _host_path as host_path
 from .rules import _url_identities as url_identities
 
 # These can fetch and run code that nobody reviewed, so adding one is never ordinary.
@@ -25,11 +28,19 @@ DOWNLOADERS = frozenset(
 # Files that makepkg does not read, as long as the PKGBUILD does not mention them.
 INERT_FILES = re.compile(r"(?:\.gitignore|\.gitattributes|\.nvchecker\.toml|REUSE\.toml|LICENSES?|LICENSES/[^/]+)")
 
+# Git finds a commit by the start of its hash, and code forges serve commits of forks and pull
+# requests under the address of the original project. Such a value is new code, not a version.
+HASH_VALUE = re.compile(r"(?:.*[-._+])?[vrg]?([0-9a-fA-F]{4,64})")   # code can cut the rest off
+HASH_REF = re.compile(r"(?:.*-g)?([0-9a-fA-F]{4,64})")             # what git itself accepts
+FORGE = re.compile(r"(?:^|\.)c?git|codeberg|bitbucket|forge|\bsr\.ht$")
+FORGE_PATH = re.compile(r"/(?:-|archive|snapshot|tarball|zipball|raw|commit|tar\.gz|zip)/")
+ARCHIVE = re.compile(r"\.(?:tar(?:\.\w+)?|t[gbx]z\w*|zip|patch|diff)$")
+
 MARK = "\0"  # cannot occur in a text file, so a package cannot forge a placeholder
 VERSION_LINE = re.compile(
     r"(pkgver|pkgrel|_\w*(?:ver|version|commit|build|tag|rev|rel))=(['\"]?)"
     r"(?=[A-Za-z._+]*[0-9])([A-Za-z0-9][A-Za-z0-9._+]*)\2[ \t]*")
-TEXT_LINE = re.compile(r"pkgdesc=(?:\"[^\"$`\\]*\"|'[^'\\]*')[ \t]*")
+TEXT_LINE = re.compile(r"pkgdesc=(?:\"[^\"$`\\]*\"|'[^'$`\\]*')[ \t]*")
 ARRAY_START = re.compile(r"([ \t]*)([A-Za-z_]\w*)=\(")
 SUMS = {"md5": 32, "sha1": 40, "sha224": 56, "sha256": 64, "sha384": 96, "sha512": 128, "b2": 128}
 SUMS_NAME = re.compile(r"(md5|sha1|sha224|sha256|sha384|sha512|b2)sums(?:_\w+)?")
@@ -92,6 +103,8 @@ def _array(text: str, start: int) -> tuple[list[str], int] | None:
 def _canonical(text: str) -> _Canon:
     out = _Canon()
     heredoc = "<<" in text
+    quoted = _inside_quotes(text)
+    used = set(re.findall(r"\$\{?[#!]?(pkgdesc|license)\b", text))   # then its text can reach a command
     lines = text.split("\n")
     starts = [0]
     for line in lines:
@@ -104,13 +117,15 @@ def _canonical(text: str) -> _Canon:
     while n < len(lines):
         raw, number = lines[n], n + 1
         continued = n > 0 and lines[n - 1].endswith("\\")
-        if m := VERSION_LINE.fullmatch(raw):
+        if n in quoted:
+            out.lines.append((raw, number, raw))
+        elif m := VERSION_LINE.fullmatch(raw):
             out.lines.append((f"{m.group(1)}={MARK}version", number, raw))
-        elif TEXT_LINE.fullmatch(raw):
+        elif TEXT_LINE.fullmatch(raw) and "pkgdesc" not in used:
             out.texts.append(raw)
             out.lines.append((f"pkgdesc={MARK}text", number, raw))
         elif not heredoc and not continued and _harmless(raw):
-            if raw.strip():
+            if raw.strip(" \t"):
                 out.texts.append(raw)
         elif (m := ARRAY_START.match(raw)) and not continued and (found := _array(text, starts[n] + m.end())):
             words, end = found
@@ -119,7 +134,7 @@ def _canonical(text: str) -> _Canon:
                 last += 1
             tail = text[end:starts[last + 1] - 1]
             block = "\n".join(lines[n:last + 1])
-            canon = None if tail.strip() else _array_canon(m.group(2), words, out)
+            canon = None if tail.strip(" \t") or m.group(2) in used else _array_canon(m.group(2), words, out)
             if canon is None:
                 out.lines.extend((lines[k], k + 1, lines[k]) for k in range(n, last + 1))
             else:
@@ -132,12 +147,41 @@ def _canonical(text: str) -> _Canon:
 
 
 def _harmless(line: str) -> bool:
-    """A blank line, or a comment that would stay harmless even inside a multi-line string."""
-    s = line.strip()
+    """A blank line or a plain comment. Bash accepts only space and tab before "#"."""
+    s = line.strip(" \t")
     return not s or (s.startswith("#") and not s.startswith("#!") and not re.search(r"[\"'`$\\]", s))
 
 
+def _inside_quotes(text: str) -> set[int]:
+    """Indices of the lines that begin inside a quoted string, where "#" does not start a comment."""
+    found: set[int] = set()
+    quote, line, i = "", 0, 0
+    while i < len(text):
+        c = text[i]
+        if c == "\n":
+            line += 1
+            if quote:
+                found.add(line)
+        elif c == "\\" and quote != "'":
+            if text[i + 1:i + 2] != "\n":
+                i += 1
+        elif quote:
+            if c == quote[-1]:
+                quote = ""
+        elif c in "'\"":
+            quote = "$'" if c == "'" and text[i - 1:i] == "$" else c
+        elif c == "#" and (i == 0 or text[i - 1] in " \t\n;&|("):
+            i = text.find("\n", i)
+            if i < 0:
+                break
+            continue
+        i += 1
+    return found
+
+
 def _array_canon(name: str, words: list[str], out: _Canon) -> list[str] | None:
+    if any(c < " " for word in words for c in word):   # a value over several lines is not plain
+        return None
     if m := SUMS_NAME.fullmatch(name):
         size = SUMS[m.group(1)]
         if not all(w == "SKIP" or re.fullmatch(rf"[0-9a-fA-F]{{{size}}}", w) for w in words):
@@ -175,10 +219,8 @@ def without_versions(text: str, versions: dict[str, str]) -> str:
 
 def _srcinfo(text: str) -> dict[str, set[str]]:
     values: dict[str, set[str]] = {}
-    for line in text.split("\n"):
-        key, eq, value = line.strip().partition(" = ")
-        if eq:
-            values.setdefault(key, set()).add(value)
+    for key, value in srcinfo_fields(text):
+        values.setdefault(key, set()).add(value)
     return values
 
 
@@ -229,8 +271,8 @@ def classify(
             add(kind, "PKGBUILD", new.lines[j1][1] if j1 < len(new.lines) else 0, before, after, False,
                 "not on the list of ordinary changes")
 
-    _versions(add, old, new, vercmp, *_changed_sums(snapshot))
-    _dependencies(add, old, new, is_official, allowed_names)
+    _versions(add, old, new, vercmp, *_changed_sums(snapshot), uses_git=bool(re.search(r"\bgit\b", new_text)))
+    _dependencies(add, *_all_dependencies(snapshot, old, new), is_official, allowed_names)
     if old.texts != new.texts:
         add("text", "PKGBUILD", 0, "", "", True, "description, licence or comments")
     _srcinfo_changes(add, snapshot)
@@ -241,14 +283,23 @@ def classify(
         inert = _is_inert(snapshot, path)
         before, after = _file_diff(snapshot, path)
         add("file", path, 0, before, after, inert, "not used by the build" if inert else _hidden(snapshot, path, "file added, removed or changed"))
+    for path in sorted(snapshot.entries):   # it changed unseen while nothing used it
+        if (INERT_FILES.fullmatch(path) and snapshot.entries.get(path) == snapshot.base_entries.get(path)
+                and not _is_inert(snapshot, path) and _unused(old_text, path)):
+            add("file", path, 0, "", snapshot.files.get(path, ""), False, "the build uses this file from now on")
     if snapshot.commit != snapshot.base_commit and not rows:
         add("text", "", 0, "", "", True, "no difference that matters")
     return _number(rows)
 
 
 def _is_inert(snapshot: Snapshot, path: str) -> bool:
-    return (bool(INERT_FILES.fullmatch(path)) and path not in snapshot.files.get("PKGBUILD", "")
+    return (bool(INERT_FILES.fullmatch(path)) and _unused(snapshot.files.get("PKGBUILD", ""), path)
             and path not in snapshot.symlinks)
+
+
+def _unused(pkgbuild: str, path: str) -> bool:
+    """The PKGBUILD neither names the file nor its folder, nor reaches the package folder as a whole."""
+    return not any(word in pkgbuild for word in (path, path.split("/")[0], "startdir", ".."))
 
 
 def _hidden(snapshot: Snapshot, path: str, otherwise: str = "symlink, its target is not shown") -> str:
@@ -272,10 +323,9 @@ def _raw(lines: list[tuple[str, int, str]]) -> str:
 def _sums(srcinfo_text: str) -> dict[str, list[str]]:
     """Source entry -> its checksums. makepkg pairs both lists by position, per architecture."""
     lists: dict[str, list[str]] = {}
-    for line in srcinfo_text.splitlines():
-        key, eq, value = line.strip().partition(" = ")
-        if eq and re.fullmatch(r"(?:source|\w+sums)(?:_\w+)?", key):
-            lists.setdefault(key, []).append(value.strip())
+    for key, value in srcinfo_fields(srcinfo_text):
+        if re.fullmatch(r"(?:source|\w+sums)(?:_\w+)?", key):
+            lists.setdefault(key, []).append(actual_url(value))   # a new local name is not a new address
     result: dict[str, list[str]] = {}
     for key, sources in lists.items():
         if key.split("_", 1)[0] != "source":
@@ -298,14 +348,16 @@ def _changed_sums(snapshot: Snapshot) -> tuple[list[tuple[str, str, str]], bool]
 
 def _versions(
     add: Callable, old: _Canon, new: _Canon, vercmp: Callable[[str, str], int],
-    same_address: list[tuple[str, str, str]], local: bool,
+    same_address: list[tuple[str, str, str]], local: bool, uses_git: bool,
 ) -> None:
     before, after = old.versions, new.versions
     changed = [k for k in after if k in before and before[k] != after[k]]
     if changed:
         text = (", ".join(f"{k}={before[k]}" for k in changed), ", ".join(f"{k}={after[k]}" for k in changed))
         lower = "pkgver" in changed and vercmp(after["pkgver"], before["pkgver"]) < 0
-        add("version", "PKGBUILD", 0, *text, not lower, "the version went down" if lower else "")
+        commits = [k for k in changed if "commit" in k or _names_commit(after[k], 4 if uses_git else 7)]
+        note = "the version went down" if lower else "may name another commit: " + ", ".join(commits) if commits else ""
+        add("version", "PKGBUILD", 0, *text, not note, note)
     if old.sums != new.sums:
         moved = any(k != "pkgrel" for k in changed)
         for entry, before_sum, after_sum in same_address:
@@ -318,11 +370,44 @@ def _versions(
                 "" if moved else "checksums changed although the version did not: the same file has new content")
 
 
+def _names_commit(value: str, shortest: int, pattern: re.Pattern[str] = HASH_VALUE) -> bool:
+    m = pattern.fullmatch(value)
+    return bool(m) and len(m.group(1)) >= shortest
+
+
+def _commits_in(address: str) -> set[str]:
+    """Parts of a source address that a code forge or git would look up as a commit."""
+    url, _, fragment = actual_url(address).partition("#")
+    path, _, query = url.partition("?")
+    host, folders = host_path(path)
+    found = {v for v in re.split(r"[=&]", fragment)[1::2] if _names_commit(v, 4, HASH_REF)}
+    folders = re.sub(r"/(?:releases/download|refs/tags)/.*", "", folders)   # looked up as tags only
+    parts = {ARCHIVE.sub("", p) for p in (*folders.split("/"), *re.split(r"[=&]", query))}
+    if FORGE.search(host) or FORGE_PATH.search(folders):
+        return found | {p for p in parts if _names_commit(p, 4, HASH_REF)}
+    # Elsewhere a plain number is usually a build number or a date.
+    return found | {p for p in parts if _names_commit(p, 7, HASH_REF) and not p.isdecimal()}
+
+
+def _all_dependencies(snapshot: Snapshot, old: _Canon, new: _Canon) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """Dependencies of the PKGBUILD together with those that only .SRCINFO names."""
+    sides = []
+    for canon, files in ((old, snapshot.base_files), (new, snapshot.files)):
+        depends = {key: set(names) for key, names in canon.depends.items()}
+        for key, values in _srcinfo(files.get(".SRCINFO", "")).items():
+            if m := DEPENDS_NAME.fullmatch(key):
+                names = (v.split(": ", 1)[0].rstrip(":") if m.group(1) == "optdepends" else v for v in values)
+                depends.setdefault(m.group(1), set()).update(re.split(r"[<>=]", n)[0] for n in names)
+        sides.append(depends)
+    return sides[0], sides[1]
+
+
 def _dependencies(
-    add: Callable, old: _Canon, new: _Canon, is_official: Callable[[str], bool], allowed_names: frozenset[str]
+    add: Callable, old: dict[str, set[str]], new: dict[str, set[str]], is_official: Callable[[str], bool],
+    allowed_names: frozenset[str],
 ) -> None:
-    for key in sorted(set(old.depends) | set(new.depends)):
-        before, after = old.depends.get(key, set()), new.depends.get(key, set())
+    for key in sorted(set(old) | set(new)):
+        before, after = old.get(key, set()), new.get(key, set())
         for name in sorted(after - before):
             if name in allowed_names:
                 ok, note = True, "on your whitelist"
@@ -345,6 +430,10 @@ def _srcinfo_changes(add: Callable, snapshot: Snapshot) -> None:
     for ident in sorted(source_identities(new_text) - source_identities(old_text)):
         add("source", ".SRCINFO", 0, "", ident, False, "new download location")
     old, new = _srcinfo(old_text), _srcinfo(new_text)
+    addresses = [{c for k, vs in side.items() if SOURCE_NAME.fullmatch(k) for v in vs for c in _commits_in(v)}
+                 for side in (old, new)]
+    for commit in sorted(addresses[1] - addresses[0]):
+        add("source", ".SRCINFO", 0, "", commit, False, "a download address names another commit")
     for key in ("install", "validpgpkeys", "replaces", "pkgname", "pkgbase"):
         before, after = old.get(key, set()), new.get(key, set())
         if key == "replaces":

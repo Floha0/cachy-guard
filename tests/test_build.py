@@ -781,7 +781,7 @@ def test_inspect_sensitive_systemd_and_more(tmp_path, monkeypatch):
     path = make_archive(tmp_path, "foo-1.pkg.tar.gz", "foo", members=members)
     findings = inspect([path], PKG, make_snapshot())
     sensitive = [f for f in findings if f.rule == "built-sensitive"]
-    assert {f.excerpt for f in sensitive} == set(members) - {"usr/lib/systemd/system/plain.service"}
+    assert {f.excerpt for f in sensitive} == set(members)   # a new service too: its name can make it start by itself
     assert all(f.severity == Severity.HIGH for f in sensitive)
 
 
@@ -796,28 +796,6 @@ def test_inspect_skips_directories_except_setuid(tmp_path, monkeypatch):
     )
     findings = inspect([path], PKG, make_snapshot())
     assert [(f.rule, f.severity) for f in findings] == [("built-setuid", Severity.HIGH)]
-
-
-def test_inspect_bsdtar_count_mismatch(tmp_path, monkeypatch):
-    inspect_setup(monkeypatch)
-    path = make_archive(tmp_path, "foo-1.pkg.tar.gz", "foo", members={"usr/bin/foo": "x"})
-
-    def fake_run(argv, **kwargs):
-        if "-xOf" in argv:
-            return subprocess.CompletedProcess(argv, 0, stdout="pkgname = foo\n", stderr="")
-        if "-tf" in argv and "-tvf" not in argv:
-            return subprocess.CompletedProcess(argv, 0, stdout=".PKGINFO\nusr/bin/foo\n", stderr="")
-        if "-tvf" in argv:
-            return subprocess.CompletedProcess(
-                argv, 0,
-                stdout="-rw-r--r-- 0 u/g 0 .PKGINFO\n-rw-r--r-- 0 u/g 0 usr/bin/foo\n-rw-r--r-- 0 u/g 0 extra\n",
-                stderr="",
-            )
-        raise AssertionError(argv)
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
-    with pytest.raises(GuardError, match="counts differ"):
-        inspect([path], PKG, make_snapshot())
 
 
 @requires_bsdtar
@@ -859,11 +837,12 @@ def test_inspect_already_present_downgrades(tmp_path, monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(os, "lstat", fake_lstat)
+    monkeypatch.setattr(bmod, "_on_disk", lambda m: "changed" if m.path.endswith("/z") else "same")
     findings = inspect([path], PKG, make_snapshot())
     by_excerpt = {f.excerpt: f for f in findings}
     assert by_excerpt["usr/share/libalpm/hooks/x.hook"].severity == Severity.LOW
     assert by_excerpt["usr/share/libalpm/hooks/x.hook"].detail == "already present in the installed version"
-    assert by_excerpt["etc/sudoers.d/z"].severity == Severity.LOW
+    assert by_excerpt["etc/sudoers.d/z"].severity == Severity.HIGH   # present, but with other content
     assert by_excerpt["usr/bin/foo"].severity == Severity.LOW
     assert by_excerpt["usr/bin/foo"].detail == "already present in the installed version"
     # newuid is setuid in the archive but not owned / not setuid on disk: stays HIGH
@@ -918,7 +897,8 @@ def test_inspect_replaces(tmp_path, monkeypatch):
     findings = inspect([bad], PKG, snap)
     assert [(f.rule, f.severity) for f in findings] == [("built-replaces", Severity.MEDIUM)]
     assert "otherpkg" in findings[0].detail
-    ok = make_archive(tmp_path, "ok.pkg.tar.gz", "foo", pkginfo_extra="replaces = foo\n")
+    snap.files[".SRCINFO"] += "\treplaces = old-foo\n"
+    ok = make_archive(tmp_path, "ok.pkg.tar.gz", "foo", pkginfo_extra="replaces = old-foo\n")
     assert inspect([ok], PKG, snap) == []
 
 

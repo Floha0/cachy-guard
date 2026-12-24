@@ -9,6 +9,9 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from .models import GuardError
@@ -112,11 +115,11 @@ def _allowed(argv: list[str]) -> bool:
 
 
 def _is_built_package(name: str) -> bool:
-    path = Path(name)
+    path, root = Path(name), cache_dir() / "build"
     return (
         path.is_absolute() and ".." not in path.parts and ".pkg.tar" in path.name
-        and path.is_relative_to(cache_dir() / "build") and path.is_file()
-        and path.resolve() == path.parent.resolve() / path.name  # not a symlink itself
+        and path.is_relative_to(root) and path.is_file()
+        and path.resolve() == root.resolve() / path.relative_to(root)  # no symlink on the way
     )
 
 
@@ -142,7 +145,43 @@ def command(argv: list[str]) -> list[str]:
 def run(argv: list[str], capture: bool = False) -> subprocess.CompletedProcess[str]:
     full = command(argv)
     try:
-        return subprocess.run(
-            full, check=False, text=True, errors="replace", stdout=subprocess.PIPE if capture else None)
+        proc = subprocess.Popen(full, text=True, errors="replace", stdout=subprocess.PIPE if capture else None)
     except OSError as exc:
         raise GuardError(f"cannot run {argv[0]}: {type(exc).__name__}") from None
+    try:
+        out, _ = proc.communicate()
+    except KeyboardInterrupt:
+        # Ctrl+C reached the command as well. A root process cannot be killed from here, and pacman
+        # must be allowed to finish cleanly, so wait for it and then stop the run.
+        while True:
+            try:
+                proc.communicate()
+                break
+            except KeyboardInterrupt:
+                continue
+        raise
+    return subprocess.CompletedProcess(full, proc.returncode, out)
+
+
+@contextmanager
+def authorised() -> Iterator[None]:
+    """Ask for the password once at the start and keep it valid, so that a long build does not end
+    at a question nobody answers. Only sudo offers this."""
+    sudo = "/usr/bin/sudo"
+    if not os.access(sudo, os.X_OK):
+        yield
+        return
+    if subprocess.run([sudo, "-v"], check=False).returncode != 0:
+        raise GuardError("no root permission, nothing was updated")
+    done = threading.Event()
+
+    def refresh() -> None:
+        while not done.wait(50):
+            subprocess.run([sudo, "-n", "-v"], check=False, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    threading.Thread(target=refresh, daemon=True).start()
+    try:
+        yield
+    finally:
+        done.set()

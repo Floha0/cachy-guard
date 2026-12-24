@@ -10,6 +10,8 @@ import hashlib
 import zlib
 
 _PNG = b"\x89PNG\r\n\x1a\n"
+_PNG_CHUNKS = {b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"cHRM", b"gAMA", b"iCCP", b"sBIT", b"sRGB", b"cICP", b"mDCV", b"cLLI", b"bKGD", b"hIST", b"pHYs", b"sPLT", b"eXIf", b"tIME", b"acTL", b"fcTL", b"fdAT", b"tEXt", b"zTXt", b"iTXt"}
+_PNG_METADATA = {b"tEXt", b"zTXt", b"iTXt", b"eXIf", b"iCCP"}
 _KEY, _SUBKEY, _USER_ID, _USER_ATTRIBUTE, _SIGNATURE = 6, 14, 13, 17, 2
 
 
@@ -28,24 +30,32 @@ def describe(data: bytes) -> str:
 def _png(data: bytes) -> str:
     if not data.startswith(_PNG):
         return ""
-    at, first, size = len(_PNG), True, ""
+    at, first, size, seen_idat, metadata = len(_PNG), True, "", False, 0
     while True:
         length = int.from_bytes(data[at:at + 4])
         kind, body = data[at + 4:at + 8], data[at + 8:at + 8 + length]
         crc = data[at + 8 + length:at + 12 + length]
         if len(crc) != 4 or int.from_bytes(crc) != zlib.crc32(kind + body) or first != (kind == b"IHDR"):
             return ""
+        if kind not in _PNG_CHUNKS:
+            return ""
+        seen_idat |= kind == b"IDAT"
+        if kind in _PNG_METADATA:
+            metadata += length
         if first:
             size = f"{int.from_bytes(body[:4])}x{int.from_bytes(body[4:8])}"
         at, first = at + 12 + length, False
         if kind == b"IEND":
             break
-    return f"valid PNG image, {size} pixels, no data after its end" if at == len(data) else ""
+    if not seen_idat or metadata > 65536 or at != len(data):
+        return ""
+    suffix = f", {metadata} bytes of embedded metadata that are not shown" if metadata else ""
+    return f"valid PNG image, {size} pixels, no data after its end{suffix}"
 
 
 def _public_keys(data: bytes) -> str:
-    """Binary OpenPGP file that holds public keys, their names and signatures, and nothing else."""
-    at, fingerprints = 0, []
+    """Binary OpenPGP file that holds only public key, subkey, user ID, user attribute and signature packets."""
+    at, fingerprints, attributes = 0, [], 0
     while at < len(data):
         tag, body, at = _packet(data, at)
         if not fingerprints and tag != _KEY:
@@ -55,11 +65,25 @@ def _public_keys(data: bytes) -> str:
                 return ""
             digest = hashlib.sha1(b"\x99" + len(body).to_bytes(2) + body, usedforsecurity=False)
             fingerprints.append(digest.hexdigest().upper())
-        elif tag not in (_SUBKEY, _USER_ID, _USER_ATTRIBUTE, _SIGNATURE):
+        elif tag == _USER_ID:
+            if len(body) > 256:
+                return ""
+            try:
+                text = body.decode("utf-8")
+            except UnicodeDecodeError:
+                return ""
+            if any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in text):
+                return ""
+        elif tag == _USER_ATTRIBUTE:
+            if len(body) > 65536:
+                return ""
+            attributes += 1
+        elif tag not in (_SUBKEY, _SIGNATURE):
             return ""
     if not fingerprints:
         return ""
-    return "OpenPGP public key file, no secret key and no other data, primary key fingerprint " + ", ".join(fingerprints)
+    suffix = f", with {attributes} user attribute(s) that are not shown" if attributes else ""
+    return "OpenPGP public key file, no secret key packets, primary key fingerprint " + ", ".join(fingerprints) + suffix
 
 
 def _packet(data: bytes, at: int) -> tuple[int, bytes, int]:

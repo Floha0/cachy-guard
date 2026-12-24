@@ -1,4 +1,6 @@
+import os
 import re
+import signal
 from pathlib import Path
 from subprocess import CompletedProcess
 
@@ -175,3 +177,27 @@ def test_timeshift_error_is_passed_on(monkeypatch):
     monkeypatch.setattr(p, "run", lambda argv, capture=False: CompletedProcess(argv, 1, "x\nAnother instance is running\n\n"))
     with pytest.raises(GuardError, match="Another instance"):
         backup.snapshots()
+
+
+def test_ctrl_c_waits_for_the_root_command_and_stops_the_run(monkeypatch, tmp_path):
+    """The command gets the same signal from the terminal and must be able to finish cleanly."""
+    done = tmp_path / "done"
+    monkeypatch.setattr(p, "command", lambda argv: ["/bin/sh", "-c", f"kill -INT {os.getpid()}; sleep 0.3; echo x > {done}"])
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)   # a background shell ignores it
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            p.run(["pacman"])
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert done.exists()
+
+
+def test_password_is_asked_once_and_refusal_stops(monkeypatch):
+    calls = []
+    monkeypatch.setattr(p.os, "access", lambda path, mode: True)
+    monkeypatch.setattr(p.subprocess, "run", lambda argv, **k: calls.append(argv) or CompletedProcess(argv, len(calls) - 1))
+    with p.authorised():
+        pass
+    assert calls == [["/usr/bin/sudo", "-v"]]
+    with pytest.raises(p.GuardError), p.authorised():
+        pytest.fail("must not go on")

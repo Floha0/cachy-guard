@@ -230,3 +230,77 @@ def test_changes_without_a_review_are_listed():
     text = report.render(_record(aur=[AurResult(_pkg(), status=Status.NO_AGENT, changes=changes)]))
     assert "Rejected without a review (No AI)" in text and "Change 2 - PKGBUILD:7 - not reviewed" in text
     assert "+ make evil" in text and "Change 1" not in text
+
+
+def test_render_overridden_update_route_built_version_and_section():
+    approved = Change(1, "code", "PKGBUILD", 10, "old ok", "new ok fine", True)
+    rejected = Change(2, "code", "PKGBUILD", 20, "old bad", "new bad", False)
+    agent = AgentResult(
+        (
+            ChangeDecision(approved, True, "approved reason unique"),
+            ChangeDecision(rejected, False, "rejected [link](https://evil.invalid)"),
+        ),
+        "summary",
+        "model",
+    )
+    finding = Finding("built", Severity.HIGH, "unexpected <b>file</b>", "usr/bin/foo", 0, "setuid bit")
+    overridden = AurResult(
+        _pkg("overpkg"),
+        status=Status.UPDATED,
+        route="agent",
+        overrides=[Status.BUILT_PACKAGE, Status.AGENT],
+        built_version="2.0-2",
+        agent=agent,
+        findings=[finding],
+    )
+    direct = AurResult(_pkg("directpkg"), status=Status.UPDATED, route="direct")
+    text = report.render(_record(aur=[overridden, direct]))
+    assert "| overpkg | 1.0-1 | 2.0-2 | you: unexpected content, against the agent |" in text
+    assert "| directpkg | 1.0-1 | 2.0-1 | direct |" in text
+    assert text.index("## Updated") < text.index("## Installed by your decision") < text.index("## Not updated")
+    assert "#### overpkg" in text
+    assert "Change 2 - PKGBUILD:20 - rejected" in text
+    assert "\\[link\\]" in text and "[link](https://evil.invalid)" not in text
+    assert "approved reason unique" not in text and "old ok" not in text and "new ok fine" not in text
+    assert "unexpected &lt;b&gt;file&lt;/b&gt;" in text and "<b>" not in text
+    assert "setuid bit" in text
+    assert "Installed by your decision" not in report.render(_record(aur=[direct]))
+
+
+def test_render_no_agent_override_lists_unreviewed_changes():
+    changes = [
+        Change(1, "version", "PKGBUILD", 0, "1", "2", True, ""),
+        Change(2, "code", "PKGBUILD", 7, "", "make evil", False, "not ordinary <b>note</b>"),
+    ]
+    result = AurResult(
+        _pkg("noagentpkg"),
+        status=Status.UPDATED,
+        route="agent",
+        overrides=[Status.NO_AGENT],
+        changes=changes,
+    )
+    text = report.render(_record(aur=[result]))
+    assert "| noagentpkg | 1.0-1 | 2.0-1 | you: not reviewed |" in text
+    assert "#### noagentpkg" in text
+    assert "Change 2 - PKGBUILD:7 - not reviewed" in text
+    assert "not ordinary &lt;b&gt;note&lt;/b&gt;" in text and "<b>" not in text
+    assert "+ make evil" in text and "Change 1" not in text
+
+
+def test_render_blacklist_hint_only_for_list_entries():
+    result = AurResult(
+        _pkg("evil"),
+        status=Status.BLACKLIST,
+        hits=[
+            BlacklistHit("pattern-lib", "pattern", ("manual",), "PKGBUILD:1"),
+            BlacklistHit("osv-lib", "library", ("osv",), "PKGBUILD:2"),
+            BlacklistHit("listed-lib", "library", ("osv", "manual"), "PKGBUILD:3"),
+            BlacklistHit("feed-lib", "package", ("aur-malware-check",), "feed-lib"),
+        ],
+    )
+    text = report.render(_record(aur=[result]))
+    hint = "can be changed in the Blacklist menu"
+    lines = [line for line in text.splitlines() if "sources:" in line]
+    assert len(lines) == 4 and text.count(hint) == 2
+    assert hint not in lines[0] and hint not in lines[1]
+    assert hint in lines[2] and hint in lines[3]

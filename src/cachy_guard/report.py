@@ -126,12 +126,14 @@ def _finding_texts(result: AurResult, critical_only: bool = False) -> list[str]:
     return out
 
 
-def _agent_texts(result: AurResult) -> list[str]:
+def _agent_texts(result: AurResult, rejected_only: bool = False) -> list[str]:
     if result.agent is None:
         return []
     decisions = sorted(result.agent.decisions, key=lambda d: (d.approved, d.change.id))
     out: list[str] = []
     for d in decisions:
+        if rejected_only and d.approved:
+            continue
         out += _change_texts(d.change, "approved" if d.approved else "rejected", d.reason)
     return out
 
@@ -150,6 +152,42 @@ def _change_texts(change: Change, word: str, reason: str) -> list[str]:
     return out
 
 
+def _unreviewed_texts(result: AurResult) -> list[str]:
+    out: list[str] = []
+    for change in result.changes:
+        if not change.allowed:
+            out += _change_texts(change, "not reviewed", change.note)
+    return out
+
+
+def _decision_texts(result: AurResult) -> list[str]:
+    out: list[str] = []
+    for override in result.overrides:
+        if override is Status.AGENT:
+            out.extend(_agent_texts(result, rejected_only=True))
+        elif override is Status.NO_AGENT:
+            out.extend(_unreviewed_texts(result))
+        elif override is Status.BUILT_PACKAGE:
+            out.extend(_finding_texts(result))
+    return out
+
+
+_OVERRIDE_WORDS: dict[Status, str] = {
+    Status.AGENT: "against the agent",
+    Status.NO_AGENT: "not reviewed",
+    Status.BUILT_PACKAGE: "unexpected content",
+}
+
+
+def _route(result: AurResult) -> str:
+    if result.overrides:
+        words = [_OVERRIDE_WORDS.get(o, _text(getattr(o, "value", o))) for o in result.overrides]
+        return "you: " + ", ".join(words)
+    if result.route in ("direct", "agent"):
+        return result.route
+    return _cell(result.route)
+
+
 def _reason_texts(result: AurResult) -> list[str]:
     out: list[str] = []
     if result.status is Status.BLACKLIST:
@@ -159,18 +197,16 @@ def _reason_texts(result: AurResult) -> list[str]:
                 f"{_text(hit.name)} ({_text(hit.kind)})",
                 f"sources: {_cell(', '.join(hit.sources))}",
                 f"where: {_cell(hit.where)}",
-                menu,
             ]
+            if hit.kind != "pattern" and set(hit.sources) != {"osv"}:
+                parts.append(menu)
             out.append("- " + " — ".join(parts))
         out.extend(_finding_texts(result, critical_only=True))
         if not out and result.detail.strip():
             out.append(_text(result.detail))
         return out
     if result.status is Status.NO_AGENT:
-        for change in result.changes:
-            if not change.allowed:
-                out += _change_texts(change, "not reviewed", change.note)
-        return out
+        return _unreviewed_texts(result)
     if result.status is Status.AGENT:
         out.extend(_agent_texts(result))
         if not out and result.detail.strip():
@@ -259,16 +295,9 @@ def render(record: RunRecord) -> str:
             body = [row + [route] for row, route in zip(body, extra, strict=True)]
         return _table(headers, body)
 
-    aur_routes: list[str] = []
-    for result in aur_updated:
-        if result.route == "direct":
-            aur_routes.append("direct")
-        elif result.route == "agent":
-            aur_routes.append("agent")
-        else:
-            aur_routes.append(_cell(result.route))
+    aur_routes = [_route(result) for result in aur_updated]
     aur_rows = [
-        VersionChange(r.package.pkgbase, r.package.installed_version, r.package.new_version)
+        VersionChange(r.package.pkgbase, r.package.installed_version, r.built_version or r.package.new_version)
         for r in aur_updated
     ]
 
@@ -285,6 +314,14 @@ def render(record: RunRecord) -> str:
             ]
         )
     )
+
+    overridden = [r for r in aur_updated if r.overrides]
+    if overridden:
+        blocks = []
+        for result in overridden:
+            lines = [f"#### {_cell(result.package.pkgbase)}", *_decision_texts(result)]
+            blocks.append("\n\n".join(lines))
+        sections.append("## Installed by your decision\n\n" + "\n\n".join(blocks))
 
     skipped_rows: list[list[str]] = []
     for change in record.pacman_skipped:

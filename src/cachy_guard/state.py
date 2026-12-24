@@ -159,21 +159,19 @@ class Trust:
             _write(self._path, self._data)
 
     def holds(self, pkgbase: str, maintainer: str | None, sources: Iterable[str]) -> bool:
-        """False, and forgotten, as soon as the maintainer or a download location is another one."""
+        """Only for the same maintainer and the same download locations."""
         row = self._data.get(pkgbase)
         if not isinstance(row, dict):
             return False
-        if maintainer is not None and row.get("maintainer") == maintainer and row.get("sources") == sorted(sources):
-            return True
-        self.remove(pkgbase)
-        return False
+        return maintainer is not None and row.get("maintainer") == maintainer and row.get("sources") == sorted(sources)
 
 
-def last_run() -> int:
-    """Start time of the last run that wrote a report, 0 if there is none."""
-    value = _read(state_dir() / "last-run.json").get("started", 0)
+def news_seen() -> int:
+    """Time of the newest Arch news item that was in a report, 0 if there is none."""
+    data = _read(state_dir() / "last-run.json")
+    value = data.get("news", data.get("started", 0))   # earlier versions saved only the start of the run
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
-def record_run(started: int) -> None:
-    _write(state_dir() / "last-run.json", {"started": started})
+def record_news(published: int) -> None:
+    _write(state_dir() / "last-run.json", {"news": published})

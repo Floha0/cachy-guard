@@ -132,6 +132,8 @@ class AurResult:
     agent: AgentResult | None = None
     route: str = ""                                    # "direct" or "agent"
     ready_at: int = 0                                  # unix time, for WAITING
+    overrides: list[Status] = field(default_factory=list)   # what the user installed it in spite of
+    built_version: str = ""                            # version of the built package, "" if not built
 
 
 @dataclass(frozen=True)

@@ -63,6 +63,7 @@ class AnthropicProvider:
                 base_url=self._base_url,
                 timeout=300.0,
                 max_retries=2,
+                http_client=anthropic.DefaultHttpxClient(follow_redirects=False),
             )
         except Exception as exc:
             raise _mapped_error(exc, anthropic) from None

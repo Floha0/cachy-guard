@@ -1,5 +1,7 @@
 """Which way an update takes. The network, pacman and the model are replaced; the decisions are real."""
 
+from dataclasses import replace
+
 import pytest
 from test_changes import B, pkgbuild, srcinfo
 
@@ -34,7 +36,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(aur, "vercmp", vercmp)
 
     def go(new=None, info=None, *, files=None, base=None, wait=False, age=30 * DAY, maintainer="alice",
-           before="alice", approved=True, model=None, trust=False, osv=lambda lib: ((), ()), black=()):
+           before="alice", approved=True, model=None, trust=False, osv=lambda lib: ((), ()), black=(), later=None):
         old_files = {"PKGBUILD": pkgbuild(), ".SRCINFO": srcinfo(), **(base or {})}
         new_files = {"PKGBUILD": new or pkgbuild("1.1.0", sums=f"'{B}'"), ".SRCINFO": info or srcinfo("1.1.0"), **(files or {})}
         ids = lambda f: {k: f"100644 {hash(v)}" for k, v in f.items()}
@@ -42,6 +44,7 @@ def env(tmp_path, monkeypatch):
                         base_files=old_files if approved else {}, entries=ids(new_files),
                         base_entries=ids(old_files) if approved else {})
         monkeypatch.setattr(aur, "fetch_snapshot", lambda *a, **k: snap)
+        monkeypatch.setattr(aur, "current", later or (lambda p: p))
         approvals, trusted = state.Approvals(), state.Trust()
         if approved:
             approvals.record("demo", "a" * 40, before)
@@ -164,3 +167,25 @@ def test_without_ai_only_the_agent_route_is_rejected(env):
     assert env(model="no AI", wait=True, age=DAY)[0].status is Status.WAITING
     assert env(approved=False, model="no AI")[0].status is Status.NO_AGENT
     assert env(model="no AI", black=[("demo", "package")])[0].status is Status.BLACKLIST
+
+
+def test_waiting_uses_the_upload_time_after_the_fetch(env):
+    fresh = lambda p: replace(p, last_modified=NOW - 60)
+    assert env(wait=True, later=fresh)[0].status is Status.WAITING
+    assert env(wait=True, later=fresh, trust=True)[0].status is Status.PENDING
+    assert env(wait=True, later=lambda p: replace(p, maintainer="mallory"))[0].route == "agent"
+    assert env(wait=True, later=lambda p: replace(p, new_version="1.2.0-1"))[0].status is Status.CHECK_FAILED
+    assert env(wait=True, age=30 * DAY)[0].status is Status.PENDING
+
+
+def test_trust_mark_ends_with_the_identity_but_not_in_a_first_check(env):
+    assert env(trust=True, maintainer="mallory")[0].route == "agent"
+    assert state.Trust().names() == frozenset()
+
+
+def test_chosen_but_unavailable_ai_is_no_approval(env, monkeypatch):
+    real = pipeline.Context
+    monkeypatch.setattr(pipeline, "Context", lambda *a: replace(real(*a), unavailable="HTTP 500"))
+    assert env(model="no AI")[0].status is Status.PENDING          # the direct route needs no agent
+    result = env(pkgbuild("1.1.0", sums=f"'{B}'", extra="_x=1\n"), model="no AI")[0]
+    assert result.status is Status.CHECK_FAILED and "HTTP 500" in result.detail

@@ -16,6 +16,14 @@ class UnlockPromptCancelled(Exception):
     pass
 
 
+class PromptDismissed(Exception):
+    pass
+
+
+class UnlockTimeout(Exception):
+    pass
+
+
 class FakeItem:
     def __init__(self, collection, label, attributes, secret):
         self.collection = collection
@@ -40,14 +48,16 @@ class FakeCollection:
         self.locked = False
         self.unlock_error = None
         self.unlock_calls = 0
+        self.unlock_timeouts = []
         self.unlock_result = False
         self.unlock_stays_locked = False
 
     def is_locked(self):
         return self.locked
 
-    def unlock(self):
+    def unlock(self, timeout=None):
         self.unlock_calls += 1
+        self.unlock_timeouts.append(timeout)
         if self.unlock_error is not None:
             raise self.unlock_error
         if not self.unlock_stays_locked:
@@ -156,7 +166,44 @@ def test_unlock_when_locked(fake_secret):
     fake_secret.collection.locked = True
     secrets.store("claude", "some-key")
     assert fake_secret.collection.unlock_calls == 1
+    assert fake_secret.collection.unlock_timeouts == [120]
     assert secrets.load("claude") == "some-key"
+
+
+def test_unlock_without_timeout_argument_falls_back(fake_secret, monkeypatch):
+    # Older SecretStorage (and old fakes) accept no argument at all.
+    fake_secret.collection.locked = True
+    calls = []
+
+    def unlock_without_argument():
+        calls.append(())
+        fake_secret.collection.locked = False
+        return False
+
+    monkeypatch.setattr(fake_secret.collection, "unlock", unlock_without_argument)
+    secrets.store("claude", "some-key")
+    assert calls == [()]
+    assert secrets.load("claude") == "some-key"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        TimeoutError(f"timed out after {SENTINEL}"),
+        UnlockTimeout(f"timed out after {SENTINEL}"),
+        PromptDismissed(f"dismissed {SENTINEL}"),
+    ],
+)
+def test_unlock_timeout_is_safe_guard_error(fake_secret, error):
+    fake_secret.collection.locked = True
+    fake_secret.collection.unlock_error = error
+    with pytest.raises(GuardError) as caught:
+        secrets.load("claude")
+    assert str(caught.value) == "the keyring was not unlocked in time"
+    assert SENTINEL not in str(caught.value)
+    assert SENTINEL not in formatted(caught.value)
+    assert fake_secret.collection.unlock_timeouts == [120]
+    assert fake_secret.bus.closed is True
 
 
 def test_unlock_dismissed_is_safe_guard_error(fake_secret):

@@ -42,9 +42,17 @@ def test_only_the_users_lines_reach_the_agent():
 @pytest.mark.parametrize("maintainer, sources", [
     ("mallory", ["github.com/a/b"]), (None, ["github.com/a/b"]), ("alice", ["github.com/a/b", "evil.example"]),
 ])
-def test_trust_ends_when_identity_changes(maintainer, sources):
+def test_trust_holds_only_for_the_same_identity(maintainer, sources):
     trust = state.Trust()
     trust.add("p", "alice", ["github.com/a/b"])
     assert state.Trust().holds("p", "alice", ["github.com/a/b"])
     assert not trust.holds("p", maintainer, sources)
-    assert not state.Trust().holds("p", "alice", ["github.com/a/b"])   # forgotten for good
+    assert state.Trust().holds("p", "alice", ["github.com/a/b"])   # asking changes nothing
+
+
+def test_news_time(tmp_path):
+    assert state.news_seen() == 0
+    state._write(state.state_dir() / "last-run.json", {"started": 5})   # written by an earlier version
+    assert state.news_seen() == 5
+    state.record_news(9)
+    assert state.news_seen() == 9

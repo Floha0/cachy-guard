@@ -30,6 +30,7 @@ class Context:
     wait: bool                      # auto mode
     now: int
     osv: Callable[[lists.Library], tuple[tuple[str, ...], tuple[str, ...]]] = feeds.osv
+    unavailable: str = ""           # why there is no provider although one was chosen
 
 
 def is_official(name: str) -> bool:
@@ -60,6 +61,10 @@ def _evaluate(result: AurResult, ctx: Context, installed: bool) -> None:
     approval = ctx.approvals.get(package.pkgbase)
     snapshot = result.snapshot = aur.fetch_snapshot(
         package, state.cache_dir() / "git", approval.commit if approval else None, installed)
+    if not installed:
+        package = result.package = aur.current(package)
+        if package.new_version != aur.parse_srcinfo(snapshot.files[".SRCINFO"]).version:
+            raise GuardError("the package changed in the AUR during the check, try again later")
 
     found = rules.scan(snapshot, package)
     result.findings = _new_findings(found, snapshot, package)
@@ -90,6 +95,10 @@ def _evaluate(result: AurResult, ctx: Context, installed: bool) -> None:
 
     trusted = ctx.trust.holds(
         package.pkgbase, package.maintainer, changes.source_identities(snapshot.files[".SRCINFO"]))
+    if not trusted and not installed:
+        ctx.trust.remove(package.pkgbase)   # another maintainer or download location: the mark is gone for good
+    if open_changes and ctx.unavailable:
+        raise GuardError(f"needs the agent, and the AI service is not available: {ctx.unavailable}")
     if open_changes and ctx.provider is None:
         result.status = Status.NO_AGENT
         result.detail = f"{len(open_changes)} change(s) need a review, and no AI is used"

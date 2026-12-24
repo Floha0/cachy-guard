@@ -1,9 +1,11 @@
 """The order of an update run and what reaches the report."""
 
+import contextlib
+
 import pytest
 
 from cachy_guard import cli, state
-from cachy_guard.models import AurPackage, AurResult, Finding, GuardError, RunRecord, Severity, Snapshot, Status, VersionChange
+from cachy_guard.models import AurPackage, AurResult, Finding, GuardError, NewsItem, RunRecord, Severity, Snapshot, Status, VersionChange
 
 PKG = AurPackage("demo", ("demo",), "1-1", "2-1", "alice")
 SNAP = Snapshot("demo", "b" * 40, {"PKGBUILD": "", ".SRCINFO": "pkgbase = demo\n"})
@@ -29,6 +31,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.backup, "create", lambda: log.append("snapshot") or "new")
     monkeypatch.setattr(cli, "installed_versions", lambda: {"linux": "2"})
     monkeypatch.setattr(cli.privileged, "run", lambda argv, capture=False: log.append(argv[0]) or type("R", (), {"returncode": 0})())
+    monkeypatch.setattr(cli.privileged, "authorised", contextlib.nullcontext)
     monkeypatch.setattr(cli.feeds, "malware_lists", lambda: ({"js-digest"}, {"bad"}))
     monkeypatch.setattr(cli.feeds, "arch_news", lambda since: [])
     monkeypatch.setattr(cli.pipeline, "evaluate", lambda p, ctx, installed=False: AurResult(p, SNAP, w.status, "why", route="direct"))
@@ -47,7 +50,7 @@ def world(tmp_path, monkeypatch):
 def test_auto_run_order_and_report(world, tmp_path):
     assert cli.update(world.settings, True, False) == 0
     assert world.log == ["boot", "compare", "snapshot", "pacman", "build"]
-    assert state.Approvals().get("demo").commit == "b" * 40 and state.last_run() > 0
+    assert state.Approvals().get("demo").commit == "b" * 40
     text = next((tmp_path / "reports").glob("*.md")).read_text()
     assert "linux" in text and "demo" in text
 
@@ -100,6 +103,7 @@ def test_critical_content_in_the_built_package_cannot_be_accepted(world, monkeyp
     monkeypatch.setattr(cli.build, "build", lambda *a, **k: [tmp_path / "x"])
     monkeypatch.setattr(cli.build, "select_installed", lambda paths, p: paths)
     monkeypatch.setattr(cli.build, "install", lambda *a, **k: world.log.append("install"))
+    monkeypatch.setattr(cli.build, "read_pkginfo", lambda path: {"pkgver": ["2-1"]})
     monkeypatch.setattr(cli.ui, "ask", lambda q: "y")
     for severity, installed in ((Severity.CRITICAL, False), (Severity.HIGH, True)):
         monkeypatch.setattr(cli.build, "inspect", lambda *a: [Finding("r", severity, "t", "f", 1, "x")])
@@ -116,6 +120,7 @@ def test_failed_feed_is_mentioned(world, monkeypatch):
     monkeypatch.setattr(cli.feeds, "malware_lists", down)
     monkeypatch.setattr(cli.feeds, "arch_news", down)
     record = RunRecord(1, "auto", "m")
+    cli.read_news(record)
     ctx = cli.make_context(world.settings, object(), record, True)
     assert len(record.notes) == 2 and ctx.blacklist.entries()
 
@@ -144,3 +149,163 @@ def test_open_timeshift_window(world, monkeypatch):
     record = RunRecord(1, "manual", "m")
     cli.back_up(False, record)
     assert world.log == ["boot"] and "already running" in record.backup
+
+
+# --- trouble during a run -------------------------------------------------------------------------
+
+def test_ai_or_aur_outage_does_not_stop_the_rest(world, monkeypatch):
+    def down(*a, **k):
+        raise GuardError("down")
+    seen = []
+    monkeypatch.setattr(cli.menu, "connect", lambda *a, ask: seen.append(ask) or down())
+    assert cli.update(world.settings, True, True) == 3
+    assert seen == [False] and world.log == ["pacman", "build"] and "AI service" in world.reports[0].notes[0]
+    monkeypatch.setattr(cli.aur, "pending_updates", down)
+    assert cli.update(world.settings, True, True) == 3
+    assert world.log == ["pacman", "build", "pacman"] and "AUR" in world.reports[1].notes[1]
+
+
+def test_interrupted_pacman_is_reported_truthfully(world, monkeypatch):
+    rows = [VersionChange("linux", "1", "2"), VersionChange("mesa", "1", "2")]
+    monkeypatch.setattr(cli, "repo_updates", lambda: rows)
+    monkeypatch.setattr(cli, "installed_versions", lambda: {"linux": "2", "mesa": "1"})
+    monkeypatch.setattr(cli.flatpak, "available", lambda: True)
+    monkeypatch.setattr(cli.flatpak, "pending", lambda: [VersionChange("app", "1", "2")])
+
+    def stop(argv, capture=False):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(cli.privileged, "run", stop)
+    assert cli.update(world.settings, True, True) == 3
+    record = world.reports[0]
+    assert [r.name for r in record.pacman_updated] == ["linux"] and [r.name for r in record.pacman_skipped] == ["mesa"]
+    assert record.flatpak_skipped[0].reason == "not reached" and record.notes == ["interrupted by you"]
+
+
+@pytest.mark.parametrize("error, note", [(OSError(28, "x"), "OSError"), (EOFError(), "interrupted")])
+def test_unexpected_end_is_explained(world, monkeypatch, error, note):
+    def fail(*a):
+        raise error
+    monkeypatch.setattr(cli, "update_aur", fail)
+    assert cli.update(world.settings, True, True) == 3
+    assert note in world.reports[0].notes[0]
+
+
+def test_full_disk_fails_one_package_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+
+    def full(*a):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(cli.build, "check_srcinfo", full)
+    result = AurResult(PKG, SNAP, Status.PENDING)
+    cli.build_and_install(result, True)
+    assert result.status is Status.BUILD_FAILED and "No space left" in result.detail
+
+
+def test_srcinfo_is_checked_before_dependencies_are_installed(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+
+    def wrong(*a):
+        raise GuardError(".SRCINFO does not match PKGBUILD")
+    monkeypatch.setattr(cli.build, "check_srcinfo", wrong)
+    monkeypatch.setattr(cli.build, "missing_dependencies", lambda info: pytest.fail("too early"))
+    monkeypatch.setattr(cli.build, "install_dependencies", lambda *a, **k: pytest.fail("too early"))
+    result = AurResult(PKG, SNAP, Status.PENDING)
+    cli.build_and_install(result, True)
+    assert result.status is Status.BUILD_FAILED
+
+
+def test_news_is_marked_as_seen_only_after_it_was_read(world, monkeypatch):
+    asked = []
+    item = NewsItem("t", "", 500, "x")
+    monkeypatch.setattr(cli.aur, "pending_updates", lambda ignore: [])     # pacman only
+    monkeypatch.setattr(cli.feeds, "arch_news", lambda since: asked.append(since) or [item])
+    cli.update(world.settings, True, True)
+    assert state.news_seen() == 500 and world.reports[0].news == [item]
+
+    def down(since):
+        raise GuardError("offline")
+    monkeypatch.setattr(cli.feeds, "arch_news", down)
+    cli.update(world.settings, True, True)
+    assert state.news_seen() == 500
+
+
+def test_dependent_package_gets_a_second_chance(world, monkeypatch):
+    first, second = AurPackage("a", ("a",), "1-1", "2-1"), AurPackage("b", ("b",), "1-1", "2-1")
+    monkeypatch.setattr(cli.aur, "pending_updates", lambda ignore: [first, second])
+    done = []
+
+    def install(result, auto):
+        name = result.package.pkgbase
+        result.status = Status.UPDATED if name == "b" or "b" in done else Status.NEW_DEPENDENCY
+        done.append(name)
+    monkeypatch.setattr(cli, "build_and_install", install)
+    assert cli.update(world.settings, True, True) == 0 and done == ["a", "b", "a"]
+
+
+def test_users_decision_against_the_check_is_recorded(monkeypatch):
+    monkeypatch.setattr(cli.ui, "ask", lambda q: "y")
+    result = AurResult(PKG, SNAP, Status.AGENT)
+    assert cli.wants_install(result, False) and result.overrides == [Status.AGENT]
+    result = AurResult(PKG, SNAP, Status.PENDING)
+    assert cli.wants_install(result, False) and result.overrides == []
+
+
+def test_auto_mode_never_asks_for_a_key(monkeypatch):
+    monkeypatch.setattr(cli.menu.secrets, "prompt", lambda label: pytest.fail("asked"))
+    monkeypatch.setattr(cli.menu.secrets, "load", lambda provider: None)
+    info = cli.menu.providers.PROVIDERS["claude"]
+    monkeypatch.setitem(cli.menu.providers.PROVIDERS, "claude", cli.replace(info, available=lambda: None))
+    with pytest.raises(GuardError, match="no valid API key"):
+        cli.menu.connect("claude", info.models[0], ask=False)
+
+
+def test_errors_while_cleaning_up_do_not_hide_the_interruption(world, monkeypatch):
+    def stop(argv, capture=False):
+        raise KeyboardInterrupt
+
+    def broken():
+        raise GuardError("pacman -Q failed")
+    monkeypatch.setattr(cli.privileged, "run", stop)
+    monkeypatch.setattr(cli, "installed_versions", broken)
+    assert cli.update(world.settings, True, True) == 3
+    record = world.reports[0]
+    assert "interrupted by you" in record.notes and record.pacman_skipped[0].reason == "not reached"
+
+
+def test_unsaved_approval_does_not_stop_the_run(world, monkeypatch):
+    def full(*a):
+        raise OSError(28, "x")
+    monkeypatch.setattr(cli.state.Approvals, "record", full)
+    assert cli.update(world.settings, True, True) == 0 and world.reports[0].aur[0].status is Status.UPDATED
+
+
+def test_unsaved_report_is_not_a_success(world, monkeypatch):
+    def full(*a):
+        raise GuardError("cannot write report")
+    monkeypatch.setattr(cli.report, "save", full)
+    assert cli.update(world.settings, True, True) == 3
+
+
+def test_chain_of_dependencies(world, monkeypatch):
+    packages = [AurPackage(n, (n,), "1-1", "2-1") for n in "abc"]
+    monkeypatch.setattr(cli.aur, "pending_updates", lambda ignore: packages)
+    installed = []
+
+    def install(result, auto):
+        name = result.package.pkgbase
+        ready = name == "c" or chr(ord(name) + 1) in installed
+        result.status = Status.UPDATED if ready else Status.NEW_DEPENDENCY
+        installed.extend([name] if ready else [])
+    monkeypatch.setattr(cli, "build_and_install", install)
+    assert cli.update(world.settings, True, True) == 0 and installed == ["c", "b", "a"]
+
+
+def test_auto_without_a_chosen_service_does_not_open_a_menu(monkeypatch, tmp_path):
+    for v in ("HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"):
+        monkeypatch.setenv(v, str(tmp_path))
+    monkeypatch.setattr(cli.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(cli.menu, "choose_provider", lambda s: pytest.fail("menu"))
+    monkeypatch.setattr(cli, "update", lambda settings, auto, no_backup: 7)
+    assert cli.main(["--auto"]) == 7
+    with pytest.raises(GuardError, match="no AI service"):
+        cli.menu.connect("", "", ask=False)

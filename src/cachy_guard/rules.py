@@ -21,6 +21,7 @@ _TITLES = {
     "eval-use": "eval or opaque source",
     "obfuscation": "Obfuscated code",
     "bidi-or-invisible": "Invisible or bidirectional Unicode characters",
+    "odd-blank": "Special blank that bash treats as part of a command, not as a space",
     "setuid": "Setuid/setgid bit or file capabilities",
     "privilege": "Privilege escalation command",
     "outside-pkgdir": "Write outside $pkgdir",
@@ -142,6 +143,9 @@ _BAD_HOSTS = {
 }
 
 
+_LOOKS_EMPTY = "\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0"
+
+
 def _basename(path: str) -> str:
     return path.rstrip("/").split("/")[-1]
 
@@ -155,6 +159,23 @@ def _find_file(files: dict[str, str], name: str) -> str | None:
     return None
 
 
+def is_comment(line: str) -> bool:
+    """As bash sees it: only space and tab may stand before "#". After any other blank it is a command."""
+    return line.lstrip(" \t").startswith("#")
+
+
+def _has_odd_blank(text: str) -> bool:
+    """A character that looks like a space or like nothing, but that bash takes as part of a word."""
+    for idx, ch in enumerate(text):
+        if ch < "\x80":
+            continue
+        if ch.isspace() or ch in _LOOKS_EMPTY:
+            return True
+        if ("\ufe00" <= ch <= "\ufe0f" and not (idx and ord(text[idx - 1]) > 0x7F)) or "\U000e0100" <= ch <= "\U000e01ef":
+            return True   # a variation selector is ordinary only after a symbol
+    return False
+
+
 def _joined_lines(text: str) -> list[tuple[int, str]]:
     out: list[tuple[int, str]] = []
     buf: str | None = None
@@ -164,7 +185,7 @@ def _joined_lines(text: str) -> list[tuple[int, str]]:
             phys = phys[:-1]
         if buf is None:
             buf, start = phys, num
-            if phys.lstrip().startswith("#"):
+            if is_comment(phys):
                 out.append((start, buf))
                 buf = None
                 continue
@@ -201,9 +222,9 @@ def _array_lines(lines: list[tuple[int, str]]) -> list[tuple[str, bool]]:
             continue
         head, body = (start.group(1), start.group(2)) if start else ("", text)
         bare = re.sub(r"\"[^\"]*\"|'[^']*'", "", body)
-        bare = re.sub(r"(?:^|\s)#.*$", "", bare)
+        bare = re.sub(r"(?:^|[ \t])#.*$", "", bare)
         inside = ")" not in bare
-        entries = re.sub(r"(?:^|\s)#.*$", "", body).strip()
+        entries = re.sub(r"(?:^|[ \t])#.*$", "", body).strip()
         if entries.endswith(")"):
             entries = entries[:-1]
         words = [w.strip("\"'") for w in entries.split()]
@@ -534,7 +555,7 @@ def _parse_srcinfo(text: str) -> dict:
 def _pkgbuild_literals(lines: list[tuple[int, str]]) -> dict[str, tuple[str, int, str]]:
     out: dict[str, tuple[str, int, str]] = {}
     for num, text in lines:
-        if text.strip().startswith("#"):
+        if is_comment(text):
             continue
         m = re.match(r"^\s*(pkgver|pkgrel)\s*=\s*(.+?)\s*$", text)
         if not m:
@@ -722,8 +743,10 @@ def scan(snapshot: Snapshot, package: AurPackage, previous_maintainer: str | Non
                 add("bidi-or-invisible", Severity.CRITICAL, fname, lineno, stripped)
             if any(r.search(line) for r in _AI_BAIT_RES):
                 add("ai-bait", Severity.HIGH, fname, lineno, stripped)
-            if stripped.startswith("#"):
+            if is_comment(line):
                 continue
+            if is_shell and _has_odd_blank(line):
+                add("odd-blank", Severity.HIGH, fname, lineno, stripped)
             if _SECRET_RE.search(code):
                 add("secret-access", Severity.HIGH, fname, lineno, stripped)
             if not is_srcinfo:

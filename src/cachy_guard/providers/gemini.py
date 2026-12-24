@@ -54,12 +54,16 @@ class GeminiProvider:
     def _make_client(self) -> Any:
         try:
             from google import genai
+            from google.genai import types
         except Exception:
             raise ProviderError("python-google-genai is not installed") from None
         if not self._key:
             raise AuthError("API key is required")
         try:
-            return genai.Client(api_key=self._key)
+            return genai.Client(
+                api_key=self._key,
+                http_options=types.HttpOptions(client_args={"follow_redirects": False}),
+            )
         except Exception as exc:
             raise _mapped_error(exc) from None
 

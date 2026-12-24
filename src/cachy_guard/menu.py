@@ -102,10 +102,14 @@ def choose_provider(settings: state.Settings) -> state.Settings:
     return settings
 
 
-def connect(provider_id: str, model: str, replace_key: bool = False) -> providers.Provider | None:
+def connect(
+    provider_id: str, model: str, replace_key: bool = False, ask: bool = True,
+) -> providers.Provider | None:
     """None means that the user works without AI. Load or ask for the key. A new key is stored only after the service accepted it."""
     if provider_id == providers.NO_AI:
         return None
+    if provider_id not in providers.PROVIDERS:
+        raise GuardError("no AI service was chosen, choose one in the menu")
     info = providers.PROVIDERS[provider_id]
     if reason := info.available():
         raise GuardError(reason)
@@ -116,6 +120,8 @@ def connect(provider_id: str, model: str, replace_key: bool = False) -> provider
     key = None if replace_key else secrets.load(provider_id)
     for _ in range(3):
         entered = key is None
+        if entered and not ask:
+            raise GuardError("there is no valid API key, enter one in the menu")
         if key is None:
             ui.say("The key is not shown while you type or paste it. Enter without a key goes back.", "dim")
             key = secrets.prompt(f"{info.label} API key: ")
@@ -123,7 +129,7 @@ def connect(provider_id: str, model: str, replace_key: bool = False) -> provider
         try:
             provider.check()
         except providers.AuthError:
-            ui.error("The service rejected this key.")
+            ui.error("The service rejected this key. It must be pasted as one line.")
             key = None
             continue
         if entered:

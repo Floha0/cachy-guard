@@ -1,16 +1,20 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import signal
 import stat
 import subprocess
+import tarfile
+import tempfile
 import threading
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from cachy_guard import privileged
-from cachy_guard.aur import SrcInfo, export_commit, parse_srcinfo
+from cachy_guard.aur import SrcInfo, export_commit, parse_srcinfo, srcinfo_fields
 from cachy_guard.models import AurPackage, Finding, GuardError, Severity, Snapshot
 
 __all__ = [
@@ -39,6 +43,7 @@ _NO_NETWORK = re.compile(
     re.IGNORECASE)
 
 
+MAX_OWN = 1 << 24   # .PKGINFO, .INSTALL, .MTREE and the like
 _ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 _DEP_RE = re.compile(r"[a-zA-Z0-9@._+:-]+(?:[<>=]+[a-zA-Z0-9._+:~-]+)?")
 _HEX_RE = re.compile(r"[0-9A-Fa-f]+")
@@ -323,14 +328,19 @@ def _import_keys(keys: Iterable[str], gnupg_dir: Path) -> None:
 
 def _srcinfo_values(text: str) -> dict[str, list[str]]:
     values: dict[str, list[str]] = {}
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped or "=" not in stripped:
-            continue
-        key, value = (part.strip() for part in stripped.split("=", 1))
-        if key:
-            values.setdefault(key, []).append(value)
+    for key, value in srcinfo_fields(text):
+        values.setdefault(key, []).append(value)
     return values
+
+
+def check_srcinfo(snapshot: Snapshot, cache_dir: Path, folder: Path) -> None:
+    """Compare .SRCINFO with the PKGBUILD before anything named in it is installed."""
+    with tempfile.TemporaryDirectory(dir=folder, prefix="srcinfo-", ignore_cleanup_errors=True) as name:
+        work = Path(name)
+        for sub in ("sources", "out", "build", "home"):
+            (work / sub).mkdir()
+        export_commit(snapshot.pkgbase, snapshot.commit, cache_dir, work / "pkg")
+        _check_printed_srcinfo(work, work / "home", snapshot)
 
 
 def _check_printed_srcinfo(work: Path, home: Path, snapshot: Snapshot) -> None:
@@ -492,6 +502,8 @@ def build(
     )
 
     out_dir = work / "out"
+    if out_dir.is_symlink() or not out_dir.is_dir():
+        raise GuardError("the output folder was replaced during the build")
     results = sorted(
         (
             path
@@ -509,34 +521,109 @@ def _c_env() -> dict[str, str]:
     return {**os.environ, "LC_ALL": "C"}
 
 
-def _run_bsdtar(args: list[str], *, path: Path) -> subprocess.CompletedProcess[str]:
+@dataclass(frozen=True)
+class _Member:
+    path: str                # without a leading "./" and a final "/"
+    kind: str                # "file", "dir", "symlink", "hardlink" or "device"
+    mode: int
+    digest: str              # sha256 of a file, target of a link
+    capability: bool
+
+
+def _members(archive: Path) -> tuple[list[_Member], dict[str, bytes]]:
+    """Everything in a built package, and the text of the files that pacman itself reads.
+
+    bsdtar uses the same library as pacman, so both see the same archive. It rewrites the package as
+    a plain pax stream, which also shows hard links and extended attributes.
+    """
+    members: list[_Member] = []
+    own: dict[str, bytes] = {}
     try:
-        result = subprocess.run(
-            args,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=_c_env(),
-        )
-    except OSError as exc:
-        raise GuardError(f"cannot run bsdtar for {path}: {sanitize_line(str(exc))}") from exc
-    if result.returncode != 0:
-        raise GuardError(f"bsdtar failed for {path} (exit code {result.returncode})")
-    return result
+        with subprocess.Popen(
+            ["bsdtar", "-cPf", "-", "--format=pax", f"@{archive.absolute()}"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=_c_env(),
+        ) as proc:
+            assert proc.stdout is not None
+            try:
+                with tarfile.open(fileobj=proc.stdout, mode="r|", encoding="utf-8", errors="surrogateescape") as tar:
+                    for item in tar:
+                        _add_member(tar, item, members, own)
+                while proc.stdout.read(1 << 20):
+                    pass
+            except BaseException:
+                proc.kill()
+                raise
+    except (OSError, tarfile.TarError) as exc:
+        raise GuardError(f"cannot read {archive.name}: {type(exc).__name__}") from None
+    if proc.returncode != 0:
+        raise GuardError(f"bsdtar failed for {archive.name} (exit code {proc.returncode})")
+    return members, own
+
+
+def _add_member(tar: tarfile.TarFile, item: tarfile.TarInfo, members: list[_Member], own: dict[str, bytes]) -> None:
+    path = item.name
+    while path.startswith("./"):
+        path = path[2:]
+    path = path.rstrip("/")
+    if path in ("", "."):
+        return
+    digest = item.linkname
+    if item.isreg():
+        kind, content = "file", tar.extractfile(item)
+        assert content is not None
+        if path.startswith("."):
+            if path in own or item.size > MAX_OWN:
+                raise GuardError(f"{sanitize_line(path)} is in the built package twice or is too large")
+            own[path] = content.read()
+            digest = hashlib.sha256(own[path]).hexdigest()
+        else:
+            digest = hashlib.file_digest(content, "sha256").hexdigest()  # type: ignore[arg-type]
+    elif item.isdir():
+        kind = "dir"
+    elif item.issym():
+        kind = "symlink"
+    elif item.islnk():
+        kind = "hardlink"
+    elif item.isdev():
+        kind = "device"
+    else:
+        raise GuardError(f"unknown kind of file in the built package: {sanitize_line(path)}")
+    if path.startswith(".") and kind != "file" and "/" not in path:
+        raise GuardError(f"{sanitize_line(path)} in the built package is not a regular file")
+    members.append(_Member(
+        path, kind, item.mode, digest, any(key.endswith("security.capability") for key in item.pax_headers)))
+
+
+def _check_tree(members: list[_Member]) -> None:
+    """makepkg packs a real folder, where a name exists once and only a folder has content."""
+    kinds: dict[str, str] = {}
+    for m in members:
+        if m.path in kinds:
+            raise GuardError(f"{sanitize_line(m.path)} is in the built package twice")
+        kinds[m.path] = m.kind
+    for m in members:
+        for i, c in enumerate(m.path):
+            if c == "/" and kinds.get(m.path[:i], "dir") != "dir":
+                raise GuardError(f"{sanitize_line(m.path)} lies below something that is not a folder")
+
+
+def _pkginfo(text: bytes) -> dict[str, list[str]]:
+    info: dict[str, list[str]] = {}
+    for line in text.decode("utf-8", "replace").split("\n"):
+        key, eq, value = line.partition("=")
+        if eq and not line.startswith("#"):
+            info.setdefault(key.strip(), []).append(value.strip())
+    for key in ("pkgname", "pkgver"):
+        if len(info.get(key, [])) != 1:   # pacman would take the last one
+            raise GuardError(f"the built package has no unique {key}")
+    return info
 
 
 def read_pkginfo(path: Path | str) -> dict[str, list[str]]:
-    archive = Path(path)
-    result = _run_bsdtar(["bsdtar", "-xOf", str(archive), ".PKGINFO"], path=archive)
-    info: dict[str, list[str]] = {}
-    for line in result.stdout.splitlines():
-        if "=" not in line:
-            continue
-        key, value = (part.strip() for part in line.split("=", 1))
-        if key:
-            info.setdefault(key, []).append(value)
-    return info
+    _, own = _members(Path(path))
+    if ".PKGINFO" not in own:
+        raise GuardError("the built package has no .PKGINFO")
+    return _pkginfo(own[".PKGINFO"])
 
 
 def _snapshot_pkgnames(snapshot: Snapshot) -> tuple[str, ...]:
@@ -580,192 +667,158 @@ def _installed_files(pkgnames: Sequence[str]) -> set[str]:
     return owned
 
 
-def _setuid_bits(mode: str) -> int:
-    if len(mode) < 10:
-        return 0
-    bits = 0
-    if mode[3] in "sS":
-        bits |= stat.S_ISUID
-    if mode[6] in "sS":
-        bits |= stat.S_ISGID
-    return bits
+# Places that nothing runs or loads by itself.
+_HARMLESS = re.compile(
+    r"usr/bin/[^/]+|usr/include/.+|usr/share/applications/[^/]+\.desktop"
+    r"|usr/share/(?:doc|man|info|licenses|icons|pixmaps|locale|metainfo|appdata|help|gtk-doc|mime/packages)/.+"
+    r"|usr/(?:lib|share)/(?:pkgconfig|cmake)/.+", re.DOTALL)
+# Read by the system or by other programs: here even a file that was there before must not change.
+_SENSITIVE = re.compile(
+    r"(?!usr/|opt/).*"
+    r"|usr/(?!bin/|include/|lib/|lib32/|libexec/|share/).*"
+    r"|usr/share/(?:libalpm|polkit-1|dbus-1|initcpio|factory|fish/vendor_(?:conf|functions)\.d|defaults/etc|X11/xorg\.conf\.d)/.*"
+    r"|usr/lib/systemd/(?!(?:system|user)/[^/]+\.(?:service|socket|timer|path|target|mount|slice)$).*"
+    r"|usr/lib/(?:udev|tmpfiles\.d|sysusers\.d|sysctl\.d|modprobe\.d|modules-load\.d|binfmt\.d|environment\.d|ld\.so\.conf\.d"
+    r"|initcpio|kernel|modules|security|firmware|polkit-1|pam\.d|NetworkManager|dracut|firewalld|repart\.d|glibc-hwcaps)/.*"
+    r"|usr/lib/python[^/]*/(?:.*/)?(?:[^/]+\.pth|sitecustomize\.py|usercustomize\.py)"
+    r"|usr/lib/(?:ld-[^/]*|libc\.so[^/]*|libnss_[^/]*)", re.DOTALL)
+_HOOKS = re.compile(r"(?:usr/share/libalpm|etc/pacman\.d/hooks)/.*", re.DOTALL)
+_PYTHON = re.compile(r"^usr/lib/python3\.\d+/")
 
 
-def _same_setuid_bits_on_disk(mode: str, stripped_member: str) -> bool:
+class _Places:
+    """Where the installed version of a package already has files of its own.
+
+    A list of bad places is never complete, so a new file is ordinary only in a harmless place, in a
+    folder that belongs to this package alone, or in a new folder with the name of the package.
+    """
+
+    def __init__(self, pkgnames: Sequence[str]) -> None:
+        self.pkgnames = set(pkgnames)
+        self.files = _installed_files(pkgnames)
+        self.python = next((m.group() for f in self.files if (m := _PYTHON.match(f))), "")
+        self.names = {self._plain(re.sub(r"-(?:bin|git|appimage|electron)$", "", n)) for n in pkgnames}
+        self._own: dict[str, bool] = {}
+
+    @staticmethod
+    def _plain(name: str) -> str:
+        return re.sub(r"[-_.]", "", name.lower())
+
+    def ordinary(self, path: str) -> bool:
+        if _SENSITIVE.fullmatch(path):
+            return False
+        if path in self.files or _HARMLESS.fullmatch(path):
+            return True
+        if self.python:   # a new Python version moves the files of a package
+            path = _PYTHON.sub(self.python, path)
+        parts = path.split("/")
+        if len(parts) == 3 and parts[0] == "usr" and (m := re.match(r"lib.+?(?=\.so(?:\.|$))", parts[2])):   # another version of its library
+            return any(f.startswith(f"{parts[0]}/{parts[1]}/{m.group()}.so") for f in self.files)
+        first = 2 if parts[0] == "opt" else 5 if self._in_python(parts) else 3
+        return any(self._belongs("/".join(parts[:n])) for n in range(first, len(parts)))
+
+    @staticmethod
+    def _in_python(parts: list[str]) -> bool:
+        return len(parts) > 3 and parts[1] == "lib" and parts[2].startswith("python") and parts[3] == "site-packages"
+
+    def _belongs(self, folder: str) -> bool:
+        if folder not in self._own:
+            self._own[folder] = self._check(folder)
+        return self._own[folder]
+
+    def _check(self, folder: str) -> bool:
+        name = folder.rsplit("/", 1)[1]
+        if not os.path.lexists(f"/{folder}"):
+            name = re.sub(r"-[^-]*\.(?:dist|egg)-info$", "", name)
+            siblings = f"{folder.rsplit('/', 1)[0]}/{name}"
+            return folder.startswith("opt/") or self._plain(name) in self.names or (
+                folder.endswith("-info") and any(f.startswith(f"{siblings}-") or f.startswith(f"{siblings}/") for f in self.files))
+        if not any(f.startswith(f"{folder}/") for f in self.files):
+            return False
+        return _owners(folder) <= self.pkgnames
+
+
+def _owners(folder: str) -> set[str]:
+    done = subprocess.run(
+        ["pacman", "-Qoq", "--", f"/{folder}"], capture_output=True, text=True, errors="replace",
+        stdin=subprocess.DEVNULL, env=_c_env(), check=False)
+    names = set(done.stdout.split())
+    if done.returncode != 0 or not names:
+        raise GuardError("pacman -Qo failed")
+    return names
+
+
+def _on_disk(member: _Member) -> str:
+    """"same", "changed" or "" (not there) compared with the installed file."""
+    path = Path("/") / member.path
     try:
-        info = os.lstat(Path("/") / stripped_member.lstrip("/"))
+        if member.kind == "symlink":
+            return "same" if path.is_symlink() and os.readlink(path) == member.digest else "changed"
+        if path.is_symlink() or not path.is_file():
+            return "changed"
+        with path.open("rb") as handle:
+            return "same" if hashlib.file_digest(handle, "sha256").hexdigest() == member.digest else "changed"
+    except FileNotFoundError:
+        return ""
+    except OSError:
+        return "changed"   # not readable: treat it as different
+
+
+def _same_mode_on_disk(member: _Member) -> bool:
+    try:
+        return stat.S_IMODE(os.lstat(Path("/") / member.path).st_mode) & 0o6000 == member.mode & 0o6000
     except OSError:
         return False
-    return stat.S_ISREG(info.st_mode) and (info.st_mode & 0o6000) == _setuid_bits(mode)
-
-
-def _member_finding(rule: str, severity: Severity, title: str, member: str, detail: str = "") -> Finding:
-    return Finding(rule, severity, title, file=member, excerpt=member, detail=detail)
 
 
 def inspect(paths: Iterable[Path | str], package: AurPackage, snapshot: Snapshot) -> list[Finding]:
+    """What the built packages contain beyond an ordinary program, compared with the installed version."""
     findings: list[Finding] = []
     pkgnames = _snapshot_pkgnames(snapshot)
-    srcinfo_text = snapshot.files.get(".SRCINFO", "")
-    install_texts = {
-        text for name, text in snapshot.files.items() if name.endswith(".install")
-    }
-    hook_prefixes = ("usr/share/libalpm/hooks", "etc/pacman.d/hooks")
-    sensitive_prefixes = (
-        "etc/sudoers.d",
-        "etc/profile.d",
-        "etc/pam.d",
-        "etc/polkit-1",
-        "etc/xdg/autostart",
-        "etc/pacman.conf.d",
-        "usr/lib/security",
-        "usr/lib/systemd/system-generators",
-        "usr/lib/systemd/user-generators",
-    )
-    installed_files: set[str] | None = None
+    fields = srcinfo_fields(snapshot.files.get(".SRCINFO", ""))
+    install_texts = {text.encode() for name, text in snapshot.files.items() if name.endswith(".install")}
+    places = _Places(package.pkgnames)
 
-    def already_present(stripped_member: str) -> bool:
-        nonlocal installed_files
-        if installed_files is None:
-            installed_files = _installed_files(package.pkgnames)
-        return stripped_member.lstrip("/") in installed_files
+    def add(rule: str, severity: Severity, title: str, where: str, detail: str = "") -> None:
+        shown = sanitize_line(where)
+        findings.append(Finding(rule, severity, title, file=shown, excerpt=shown, detail=sanitize_line(detail)))
 
     for raw_path in paths:
         path = Path(raw_path)
-        info = read_pkginfo(path)
-        pkgname = info.get("pkgname", [""])[0] if info.get("pkgname") else ""
-        if pkgname not in pkgnames:
-            findings.append(
-                Finding(
-                    "built-name",
-                    Severity.CRITICAL,
-                    "Built package name is not in .SRCINFO",
-                    file=str(path),
-                    excerpt=str(path),
-                    detail=f"pkgname = {sanitize_line(pkgname)}",
-                )
-            )
+        members, own = _members(path)
+        _check_tree(members)
+        info = _pkginfo(own.get(".PKGINFO", b""))
+        if info["pkgname"][0] not in pkgnames:
+            add("built-name", Severity.CRITICAL, "Built package name is not in .SRCINFO", path.name, info["pkgname"][0])
+        if ".INSTALL" in own and own[".INSTALL"] not in install_texts:
+            add("built-install-script", Severity.CRITICAL, "Built .INSTALL differs from scanned .install", ".INSTALL")
+        known = {value for name, value in fields if re.fullmatch(r"replaces(?:_\w+)?", name)}
+        if extra := [value for value in info.get("replaces", []) if value not in known]:
+            add("built-replaces", Severity.MEDIUM, "Built package replaces a package not in .SRCINFO",
+                path.name, ", ".join(extra))
 
-        names = _run_bsdtar(["bsdtar", "-tf", str(path)], path=path).stdout.splitlines()
-        mode_lines = _run_bsdtar(["bsdtar", "-tvf", str(path)], path=path).stdout.splitlines()
-        if len(names) != len(mode_lines):
-            raise GuardError(
-                f"bsdtar -tf/-tvf member counts differ for {path}: {len(names)} != {len(mode_lines)}"
-            )
-        install_member: str | None = None
-        for member, mode_line in zip(names, mode_lines):
-            tokens = mode_line.split(None, 1)
-            mode = tokens[0] if tokens else ""
-            if len(mode) < 2 or mode[0] not in "-dlbcps":
+        for m in members:
+            if m.path.startswith("/") or os.path.normpath(m.path) != m.path or m.path.startswith("../"):
+                add("built-path", Severity.CRITICAL, "Unsafe path in built package", m.path)
                 continue
-            normalized = member
-            while normalized.startswith("./"):
-                normalized = normalized[2:]
-            stripped = normalized.rstrip("/")
-            if stripped in ("", "."):
+            present = m.path in places.files
+            if m.mode & 0o6000:
+                same = present and _same_mode_on_disk(m)
+                add("built-setuid", Severity.LOW if same else Severity.HIGH, "Setuid/setgid file in built package",
+                    m.path, "already present in the installed version" if same else stat.filemode(m.mode))
+            if m.capability:
+                add("built-capability", Severity.HIGH, "File with extra privileges (capability) in built package", m.path)
+            if m.kind == "device":
+                add("built-device", Severity.HIGH, "Device file in built package", m.path)
+            if m.kind == "dir" or (m.path.startswith(".") and "/" not in m.path):
                 continue
-            parts = normalized.split("/")
-            setuid_bits = _setuid_bits(mode)
-            is_setuid = setuid_bits != 0
-            if mode.startswith("d"):
-                if is_setuid:
-                    severity = Severity.HIGH
-                    detail = mode
-                    if already_present(stripped) and _same_setuid_bits_on_disk(mode, stripped):
-                        severity = Severity.LOW
-                        detail = "already present in the installed version"
-                    findings.append(
-                        _member_finding(
-                            "built-setuid", severity,
-                            "Setuid/setgid file in built package", member,
-                            detail=detail,
-                        )
-                    )
+            if places.ordinary(m.path):
                 continue
-            if stripped == ".INSTALL" and install_member is None:
-                install_member = member
-
-            if member.startswith("/") or ".." in parts:
-                findings.append(
-                    _member_finding(
-                        "built-path", Severity.CRITICAL,
-                        "Unsafe path in built package", member,
-                    )
-                )
-            if is_setuid:
-                severity = Severity.HIGH
-                detail = mode
-                if already_present(stripped) and _same_setuid_bits_on_disk(mode, stripped):
-                    severity = Severity.LOW
-                    detail = "already present in the installed version"
-                findings.append(
-                    _member_finding(
-                        "built-setuid", severity,
-                        "Setuid/setgid file in built package", member,
-                        detail=detail,
-                    )
-                )
-            if any(stripped == prefix or stripped.startswith(prefix + "/") for prefix in hook_prefixes):
-                severity = Severity.HIGH
-                detail = ""
-                if already_present(stripped):
-                    severity = Severity.LOW
-                    detail = "already present in the installed version"
-                findings.append(
-                    _member_finding(
-                        "built-hook", severity,
-                        "Hook file in built package", member,
-                        detail=detail,
-                    )
-                )
-            sensitive = stripped == "etc/ld.so.preload" or any(
-                stripped == prefix or stripped.startswith(prefix + "/")
-                for prefix in sensitive_prefixes
-            )
-            if not sensitive and len(parts) >= 2 and parts[0] == "etc" and parts[1].startswith("cron"):
-                sensitive = True
-            if not sensitive and len(parts) >= 2 and parts[0] in ("root", "home"):
-                sensitive = True
-            if not sensitive and (
-                stripped.startswith("usr/lib/systemd/") or stripped.startswith("etc/systemd/")
-            ) and any(seg.endswith((".wants", ".requires")) for seg in parts[:-1]):
-                sensitive = True
-            if sensitive:
-                severity = Severity.HIGH
-                detail = ""
-                if already_present(stripped):
-                    severity = Severity.LOW
-                    detail = "already present in the installed version"
-                findings.append(
-                    _member_finding(
-                        "built-sensitive", severity,
-                        "Sensitive path in built package", member,
-                        detail=detail,
-                    )
-                )
-
-        if install_member is not None:
-            installed = _run_bsdtar(["bsdtar", "-xOf", str(path), ".INSTALL"], path=path)
-            if installed.stdout not in install_texts:
-                findings.append(
-                    _member_finding(
-                        "built-install-script", Severity.CRITICAL,
-                        "Built .INSTALL differs from scanned .install", install_member,
-                    )
-                )
-
-        replaces = [entry for entry in info.get("replaces", []) if entry and entry not in srcinfo_text]
-        if replaces:
-            findings.append(
-                Finding(
-                    "built-replaces",
-                    Severity.MEDIUM,
-                    "Built package replaces a package not in .SRCINFO",
-                    file=str(path),
-                    excerpt=str(path),
-                    detail=", ".join(sanitize_line(entry) for entry in replaces),
-                )
-            )
+            disk = _on_disk(m) if present else ""
+            rule, title = ("built-hook", "Hook file in built package") if _HOOKS.fullmatch(m.path) else (
+                "built-sensitive", "File in a sensitive or unusual place in built package")
+            detail = {"same": "already present in the installed version", "changed": "differs from the installed version"}
+            add(rule, Severity.LOW if disk == "same" else Severity.HIGH, title, m.path, detail.get(disk, "new"))
     return findings
 
 
@@ -774,10 +827,7 @@ def select_installed(paths: Iterable[Path | str], package: AurPackage) -> list[P
     selected: list[Path] = []
     for raw_path in paths:
         path = Path(raw_path)
-        info = read_pkginfo(path)
-        names = info.get("pkgname", [])
-        pkgname = names[0] if names else ""
-        if pkgname in wanted:
+        if read_pkginfo(path)["pkgname"][0] in wanted:
             selected.append(path)
     return selected
 

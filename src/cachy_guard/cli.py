@@ -11,7 +11,9 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 from . import (
@@ -22,6 +24,7 @@ from .models import AurPackage, AurResult, GuardError, RunRecord, Severity, Stat
 
 MAX_PARALLEL = 4
 NEWS_WINDOW = 30 * 24 * 3600
+_abandoned = False   # checks are still running in the background after Ctrl+C
 
 
 # --- what is available --------------------------------------------------------------------------
@@ -113,15 +116,22 @@ def update_pacman(pending: list[VersionChange], auto: bool, record: RunRecord) -
         why = "declined by you"
         record.pacman_skipped = [VersionChange(p.name, p.old, p.new, why) for p in pending]
         return False
-    ok = privileged.run(privileged.pacman_upgrade(auto)).returncode == 0
-    now = installed_versions()
-    for p in pending:
-        version = now.get(p.name)
-        if version is not None and version != p.old:
-            record.pacman_updated.append(VersionChange(p.name, p.old, version))
-        else:
-            why = "pacman did not update it" if ok else "pacman failed"
-            record.pacman_skipped.append(VersionChange(p.name, p.old, p.new, why))
+    ok, why = False, "interrupted or failed"
+    try:
+        ok = privileged.run(privileged.pacman_upgrade(auto)).returncode == 0
+        why = "pacman did not update it" if ok else "pacman failed"
+    finally:   # also after Ctrl+C: some packages may be installed already
+        now = _or_empty(installed_versions, record)
+        if now:
+            record.pacman_skipped = []
+        for p in pending if now else ():
+            version = now.get(p.name)
+            if version is None and ok:
+                record.pacman_updated.append(VersionChange(p.name, p.old, "replaced or removed"))
+            elif version is not None and version != p.old:
+                record.pacman_updated.append(VersionChange(p.name, p.old, version))
+            else:
+                record.pacman_skipped.append(VersionChange(p.name, p.old, p.new, why))
     if not ok:
         ui.error("pacman failed")
     return ok
@@ -135,14 +145,33 @@ def update_flatpak(pending: list[VersionChange], auto: bool, record: RunRecord) 
         why = "declined by you"
         record.flatpak_skipped = [VersionChange(p.name, p.old, p.new, why) for p in pending]
         return
-    why = "flatpak did not update it"
+    why = "interrupted or failed"
     before = flatpak.commits()
     try:
         flatpak.update(noninteractive=auto)
+        why = "flatpak did not update it"
     except GuardError as exc:
         why = str(exc)
         ui.error(why)
-    after = flatpak.commits()
+    finally:
+        after = _or_empty(flatpak.commits, record)
+        if after:
+            record.flatpak_skipped = []
+            _sort_flatpak(pending, before, after, why, record)
+
+
+def _or_empty(read: Callable[[], dict[str, str]], record: RunRecord) -> dict[str, str]:
+    """For use in "finally": an error here must not replace the one that is on its way."""
+    try:
+        return read()
+    except GuardError as exc:
+        record.notes.append(f"What was updated could not be read: {exc}")
+        return {}
+
+
+def _sort_flatpak(
+    pending: list[VersionChange], before: dict[str, str], after: dict[str, str], why: str, record: RunRecord
+) -> None:
     for p in pending:
         if after.get(p.name) != before.get(p.name):
             record.flatpak_updated.append(VersionChange(p.name, p.old, p.new))
@@ -162,24 +191,35 @@ def refresh_blacklist(blacklist: lists.Blacklist, notes: list[str]) -> None:
         notes.append("aur-malware-check could not be updated, the saved list was used: " + str(exc))
 
 
-def make_context(settings: state.Settings, provider: providers.Provider | None, record: RunRecord, wait: bool) -> pipeline.Context:
-    blacklist = lists.Blacklist.load()
-    refresh_blacklist(blacklist, record.notes)
+def read_news(record: RunRecord) -> None:
     try:
-        since = state.last_run() or record.started - NEWS_WINDOW
-        record.news = feeds.arch_news(since)
+        record.news = feeds.arch_news(state.news_seen() or record.started - NEWS_WINDOW)
     except GuardError as exc:
         record.notes.append("Arch news could not be read: " + str(exc))
+
+
+def make_context(
+    settings: state.Settings, provider: providers.Provider | None, record: RunRecord, wait: bool, unavailable: str = ""
+) -> pipeline.Context:
+    blacklist = lists.Blacklist.load()
+    refresh_blacklist(blacklist, record.notes)
     return pipeline.Context(
         provider=provider, approvals=state.Approvals(), trust=state.Trust(), blacklist=blacklist,
         whitelist=lists.Whitelist.load(), news=record.news, notes=state.agent_notes(),
-        wait=wait, now=record.started)
+        wait=wait, now=record.started, unavailable=unavailable)
 
 
 def evaluate_all(packages: list[AurPackage], ctx: pipeline.Context, installed: bool = False) -> list[AurResult]:
-    with ui.console.status("Checking AUR packages..."):
-        with ThreadPoolExecutor(MAX_PARALLEL) as pool:
+    global _abandoned
+    pool = ThreadPoolExecutor(MAX_PARALLEL)
+    try:
+        with ui.console.status("Checking AUR packages..."):
             return list(pool.map(lambda p: pipeline.evaluate(p, ctx, installed), packages))
+    except KeyboardInterrupt:
+        _abandoned = True   # do not wait for answers from the network
+        raise
+    finally:
+        pool.shutdown(wait=not _abandoned, cancel_futures=True)
 
 
 def details(result: AurResult) -> str:
@@ -203,6 +243,8 @@ def wants_install(result: AurResult, auto: bool) -> bool:
         if not answer:
             return default
         if answer in {"y", "yes"}:
+            if not default:
+                result.overrides.append(result.status)
             return True
         if answer in {"n", "no"}:
             return False
@@ -214,7 +256,10 @@ def build_and_install(result: AurResult, auto: bool) -> None:
     """Sets result.status. Only UPDATED means that the package was installed."""
     snapshot = result.snapshot
     assert snapshot is not None
+    folder = state.cache_dir() / "build"
     try:
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        build.check_srcinfo(snapshot, state.cache_dir() / "git", folder)
         in_repo, elsewhere = build.missing_dependencies(aur.parse_srcinfo(snapshot.files[".SRCINFO"]))
         if elsewhere:
             result.status = Status.NEW_DEPENDENCY
@@ -230,9 +275,10 @@ def build_and_install(result: AurResult, auto: bool) -> None:
             ):
                 raise GuardError(str(exc)) from None
             _attempt(result, auto, offline=False)
-    except GuardError as exc:
-        result.status, result.detail = Status.BUILD_FAILED, str(exc)
-        ui.error(str(exc))
+    except (GuardError, OSError) as exc:
+        result.status = Status.BUILD_FAILED
+        result.detail = str(exc) if isinstance(exc, GuardError) else f"{type(exc).__name__}: {exc.strerror or 'unknown'}"
+        ui.error(result.detail)
 
 
 def _attempt(result: AurResult, auto: bool, offline: bool) -> None:
@@ -254,7 +300,14 @@ def _attempt(result: AurResult, auto: bool, offline: bool) -> None:
                 ui.say(f"  {f.severity.name} {f.title}: {f.excerpt}", "red")
             if any(f.severity >= Severity.CRITICAL for f in found) or not wants_install(result, auto):
                 return
-        build.install(paths, noconfirm=auto)
+        result.built_version = build.read_pkginfo(paths[0])["pkgver"][0]
+        while True:
+            try:
+                build.install(paths, noconfirm=auto)
+                break
+            except GuardError as exc:   # the finished build would be lost
+                if auto or not ui.confirm(f"{exc}. Try to install it again?", False):
+                    raise
         result.status, result.detail = Status.UPDATED, ""
 
 
@@ -269,20 +322,44 @@ def update_aur(packages: list[AurPackage], ctx: pipeline.Context, auto: bool, re
             if result.status is Status.PENDING:
                 result.status, result.detail = Status.USER, ""
             continue
-        ui.step(f"Building {result.package.pkgbase} in a sandbox")
-        build_and_install(result, auto)
-        if result.status is Status.UPDATED and result.snapshot:
+        _install(result, auto, ctx)
+    while any(r.status is Status.UPDATED for r in record.aur):
+        waiting = [r for r in record.aur if r.status is Status.NEW_DEPENDENCY]
+        for result in waiting:   # what it needed may be here now
+            _install(result, auto, ctx)
+        if not any(r.status is Status.UPDATED for r in waiting):
+            break
+
+
+def _install(result: AurResult, auto: bool, ctx: pipeline.Context) -> None:
+    ui.step(f"Building {result.package.pkgbase} in a sandbox")
+    build_and_install(result, auto)
+    if result.status is Status.UPDATED and result.snapshot:
+        try:
             ctx.approvals.record(result.package.pkgbase, result.snapshot.commit, result.package.maintainer)
+        except OSError as exc:   # it is installed; the next update is compared with an older commit
+            ui.error(f"the approval of {result.package.pkgbase} could not be saved: {type(exc).__name__}")
 
 
 # --- runs ---------------------------------------------------------------------------------------
 
 def update(settings: state.Settings, auto: bool, no_backup: bool) -> int:
-    provider = menu.connect(settings.provider, settings.model)
     record = RunRecord(int(time.time()), "auto" if auto else "manual", settings.model or "No AI")
+    provider, unavailable = None, ""
+    try:
+        provider = menu.connect(settings.provider, settings.model, ask=not auto)
+    except GuardError as exc:   # pacman, Flatpak and the direct route do not need it
+        unavailable = str(exc)
+        record.notes.append(f"The AI service is not available, updates that need it are left out: {exc}")
+        ui.say(record.notes[-1], "yellow")
     ui.step("Looking for updates")
     repo = repo_updates()
-    packages = aur.pending_updates(settings.ignore)
+    packages: list[AurPackage] = []
+    try:
+        packages = aur.pending_updates(settings.ignore)
+    except GuardError as exc:
+        record.notes.append(f"The AUR could not be asked for updates: {exc}")
+        ui.say(record.notes[-1], "yellow")
     flat: list[VersionChange] = []
     if flatpak.available():
         try:
@@ -293,21 +370,37 @@ def update(settings: state.Settings, auto: bool, no_backup: bool) -> int:
     show_available("AUR", [VersionChange(p.pkgbase, p.installed_version, p.new_version) for p in packages])
     show_available("Flatpak", flat)
     if not repo and not packages and not flat:
-        ui.say("Everything is up to date.", "green")
-        return 0
+        ui.say("No updates found.", "yellow") if record.notes else ui.say("Everything is up to date.", "green")
+        return 3 if record.notes else 0
     if not auto:
         ui.say("Enter takes the answer in capitals. Ctrl+C stops the run.", "dim")
     if not auto and not ui.confirm("Continue?", True):
         return 0
-    if no_backup:
-        record.backup = "skipped (--no-backup)"
-    else:
-        back_up(auto, record)
+    read_news(record)
+    for item in record.news:
+        ui.say(f"Arch news: {item.title}  {item.link}", "yellow")
+    with privileged.authorised():
+        if no_backup:
+            record.backup = "skipped (--no-backup)"
+        else:
+            back_up(auto, record)
+        _update_all(settings, auto, record, repo, packages, flat, provider, unavailable)
+    skipped = record.pacman_skipped or record.flatpak_skipped or any(r.status is not Status.UPDATED for r in record.aur)
+    return 3 if skipped or record.notes else 0
 
+
+def _update_all(
+    settings: state.Settings, auto: bool, record: RunRecord, repo: list[VersionChange], packages: list[AurPackage],
+    flat: list[VersionChange], provider: providers.Provider | None, unavailable: str,
+) -> None:
+    """From here on something may have been changed, so every way out leads to the report."""
+    record.pacman_skipped = [replace(p, reason="not reached") for p in repo]
+    record.flatpak_skipped = [replace(p, reason="not reached") for p in flat]
     try:
         if update_pacman(repo, auto, record):
             if packages:
-                update_aur(packages, make_context(settings, provider, record, wait=auto), auto, record)
+                update_aur(
+                    packages, make_context(settings, provider, record, auto, unavailable), auto, record)
         else:
             why = "the repository update did not complete"
             record.aur = [AurResult(p, detail=why) for p in packages]
@@ -315,12 +408,13 @@ def update(settings: state.Settings, auto: bool, no_backup: bool) -> int:
     except GuardError as exc:
         record.notes.append(str(exc))
         ui.error(str(exc))
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):
         record.notes.append("interrupted by you")
+    except Exception as exc:   # only the type: a message could carry anything
+        record.notes.append(f"stopped by an unexpected error: {type(exc).__name__}")
+        ui.error(record.notes[-1])
     finally:
         finish(settings, record, packages)
-    skipped = record.pacman_skipped or record.flatpak_skipped or any(r.status is not Status.UPDATED for r in record.aur)
-    return 3 if skipped or record.notes else 0
 
 
 def finish(settings: state.Settings, record: RunRecord, packages: list[AurPackage]) -> None:
@@ -336,10 +430,12 @@ def finish(settings: state.Settings, record: RunRecord, packages: list[AurPackag
     report.show(text)
     try:
         path = report.save(text, settings.reports(), record.started)
-    except GuardError as exc:
-        ui.error(str(exc))
+        if record.news:
+            state.record_news(max(item.published for item in record.news))
+    except (GuardError, OSError) as exc:
+        record.notes.append(f"the report could not be saved: {type(exc).__name__}")   # for the exit code
+        ui.error(str(exc) if isinstance(exc, GuardError) else record.notes[-1])
         return
-    state.record_run(record.started)
     ui.say("Report saved: " + str(path), "green")
 
 
@@ -351,6 +447,7 @@ def baseline(settings: state.Settings) -> int:
             "this check needs an AI service. Without one, review a package yourself when its next update "
             "comes in manual mode; once installed, it is the starting point for later updates")
     record = RunRecord(int(time.time()), "manual", settings.model)
+    read_news(record)
     ctx = make_context(settings, provider, record, wait=False)
     packages = [p for p in aur.installed_packages(settings.ignore) if ctx.approvals.get(p.pkgbase) is None]
     if not packages:
@@ -406,7 +503,7 @@ def run(args: argparse.Namespace) -> int:
         if action == "quit":
             return 0
         settings = state.Settings.load()
-        if settings.provider not in providers.PROVIDERS:
+        if settings.provider not in providers.PROVIDERS and action != "auto":
             settings = menu.choose_provider(settings)
         if action == "baseline":
             return baseline(settings)
@@ -416,6 +513,15 @@ def run(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    code = _main(argv)
+    if _abandoned:   # Python would wait for the abandoned checks
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(code)
+    return code
+
+
+def _main(argv: list[str] | None) -> int:
     args = parse_args(argv)
     try:
         return run(args)

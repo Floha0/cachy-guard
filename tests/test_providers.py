@@ -16,6 +16,7 @@ from cachy_guard.providers import (
     NO_AI,
     PROVIDERS,
     AuthError,
+    Provider,
     ProviderError,
     ProviderInfo,
     create,
@@ -23,6 +24,7 @@ from cachy_guard.providers import (
 )
 
 KEY = "sk-SENTINEL-secret-key-98765"
+FAKE_KEY = "sk-FAKE-123"
 
 
 def formatted(exc):
@@ -92,14 +94,22 @@ def install_fake_anthropic(monkeypatch):
                 raise config["models_error"]
             return iter(config.get("models", []))
 
+    class FakeDefaultHttpxClient:
+        def __init__(self, follow_redirects=None):
+            self.follow_redirects = follow_redirects
+
     class FakeAnthropic:
         instances = []
 
-        def __init__(self, api_key=None, base_url=None, timeout=None, max_retries=None):
+        def __init__(
+            self, api_key=None, base_url=None, timeout=None, max_retries=None,
+            http_client=None,
+        ):
             self.api_key = api_key
             self.base_url = base_url
             self.timeout = timeout
             self.max_retries = max_retries
+            self.http_client = http_client
             self.calls = []
             self.messages = _Messages(self)
             self.beta = types.SimpleNamespace(messages=_Messages(self, beta=True))
@@ -109,6 +119,7 @@ def install_fake_anthropic(monkeypatch):
     module = types.ModuleType("anthropic")
     module.__spec__ = importlib.machinery.ModuleSpec("anthropic", loader=None)
     module.Anthropic = FakeAnthropic
+    module.DefaultHttpxClient = FakeDefaultHttpxClient
     module.AuthenticationError = AuthenticationError
     module.PermissionDeniedError = PermissionDeniedError
     module.NotFoundError = NotFoundError
@@ -121,6 +132,7 @@ def install_fake_anthropic(monkeypatch):
         module=module,
         config=config,
         client_class=FakeAnthropic,
+        http_client_class=FakeDefaultHttpxClient,
         errors=types.SimpleNamespace(
             AuthenticationError=AuthenticationError,
             PermissionDeniedError=PermissionDeniedError,
@@ -181,11 +193,16 @@ def install_fake_gemini(monkeypatch):
                 raise config["models_error"]
             return iter(config.get("models", []))
 
+    class FakeHttpOptions:
+        def __init__(self, client_args=None):
+            self.client_args = client_args
+
     class FakeClient:
         instances = []
 
-        def __init__(self, api_key=None):
+        def __init__(self, api_key=None, http_options=None):
             self.api_key = api_key
+            self.http_options = http_options
             self.calls = []
             self.interactions = _Interactions(self)
             self.models = _Models(self)
@@ -193,7 +210,11 @@ def install_fake_gemini(monkeypatch):
 
     fake_genai = types.ModuleType("google.genai")
     fake_genai.__spec__ = importlib.machinery.ModuleSpec("google.genai", loader=None)
+    fake_types = types.ModuleType("google.genai.types")
+    fake_types.__spec__ = importlib.machinery.ModuleSpec("google.genai.types", loader=None)
+    fake_types.HttpOptions = FakeHttpOptions
     fake_genai.Client = FakeClient
+    fake_genai.types = fake_types
     fake_google = types.ModuleType("google")
     fake_google.__spec__ = importlib.machinery.ModuleSpec(
         "google", loader=None, origin=None, is_package=True
@@ -202,7 +223,10 @@ def install_fake_gemini(monkeypatch):
     fake_google.__path__ = []
     monkeypatch.setitem(sys.modules, "google", fake_google)
     monkeypatch.setitem(sys.modules, "google.genai", fake_genai)
-    return types.SimpleNamespace(config=config, client_class=FakeClient)
+    monkeypatch.setitem(sys.modules, "google.genai.types", fake_types)
+    return types.SimpleNamespace(
+        config=config, client_class=FakeClient, http_options_class=FakeHttpOptions
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -394,6 +418,8 @@ def test_claude_complete(monkeypatch):
     assert client.base_url == "https://api.anthropic.com"
     assert client.timeout == 300.0
     assert client.max_retries == 2
+    assert isinstance(client.http_client, fake.http_client_class)
+    assert client.http_client.follow_redirects is False
     assert len(client.calls) == 1
     endpoint, kwargs = client.calls[0]
     assert endpoint == "beta"
@@ -429,6 +455,7 @@ def test_ember_api_complete(monkeypatch):
     assert out == {"ok": True}
     client = fake.client_class.instances[-1]
     assert client.base_url == "https://api.meta.ai"
+    assert client.http_client.follow_redirects is False
     endpoint, kwargs = client.calls[0]
     assert endpoint == "messages"
     assert "betas" not in kwargs
@@ -571,6 +598,8 @@ def test_gemini_complete(monkeypatch):
     assert out == {"ok": True}
     client = fake.client_class.instances[-1]
     assert client.api_key == KEY
+    assert isinstance(client.http_options, fake.http_options_class)
+    assert client.http_options.client_args == {"follow_redirects": False}
     endpoint, kwargs = client.calls[0]
     assert endpoint == "interactions.create"
     assert kwargs == {
@@ -721,6 +750,87 @@ def test_gemini_missing_sdk(monkeypatch):
 def test_guard_error_is_base_of_provider_error():
     assert issubclass(ProviderError, GuardError)
     assert issubclass(AuthError, ProviderError)
+
+
+def test_ember_api_label_names_meta():
+    assert PROVIDERS["ember-api"].label == "Ember API (Meta)"
+
+
+def test_provider_protocol_requires_model():
+    class WithModel:
+        model = "some-model"
+
+        def complete(self, system, user, schema):
+            return {}
+
+        def check(self):
+            return None
+
+    class WithoutModel:
+        def complete(self, system, user, schema):
+            return {}
+
+        def check(self):
+            return None
+
+    assert isinstance(WithModel(), Provider)
+    assert not isinstance(WithoutModel(), Provider)
+
+
+def test_real_providers_satisfy_provider_protocol():
+    from cachy_guard.providers.anthropic_api import AnthropicProvider
+    from cachy_guard.providers.gemini import GeminiProvider
+
+    assert isinstance(AnthropicProvider("claude", "claude-opus-5-6", FAKE_KEY), Provider)
+    assert isinstance(GeminiProvider("gemini", "gemini-helium", FAKE_KEY), Provider)
+
+
+def test_anthropic_client_never_follows_redirects(monkeypatch):
+    fake = install_fake_anthropic(monkeypatch)
+    provider = create("ember-api", "muse-ember-1.1", FAKE_KEY)
+    provider.check()
+    client = fake.client_class.instances[-1]
+    assert client.api_key == FAKE_KEY
+    assert isinstance(client.http_client, fake.http_client_class)
+    assert client.http_client.follow_redirects is False
+
+
+def test_gemini_client_never_follows_redirects(monkeypatch):
+    fake = install_fake_gemini(monkeypatch)
+    provider = create("gemini", "gemini-helium", FAKE_KEY)
+    provider.check()
+    client = fake.client_class.instances[-1]
+    assert client.api_key == FAKE_KEY
+    assert isinstance(client.http_options, fake.http_options_class)
+    assert client.http_options.client_args == {"follow_redirects": False}
+
+
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+def test_anthropic_redirect_status_is_provider_error(monkeypatch, code):
+    fake = install_fake_anthropic(monkeypatch)
+    fake.config["error"] = fake.errors.APIStatusError(
+        f"redirect {FAKE_KEY}", status_code=code
+    )
+    provider = create("claude", "claude-opus-5-6", FAKE_KEY)
+    with pytest.raises(ProviderError) as caught:
+        provider.complete("s", "u", {})
+    assert not isinstance(caught.value, AuthError)
+    assert str(code) in str(caught.value)
+    assert FAKE_KEY not in str(caught.value)
+    assert FAKE_KEY not in formatted(caught.value)
+
+
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+def test_gemini_redirect_status_is_provider_error(monkeypatch, code):
+    fake = install_fake_gemini(monkeypatch)
+    fake.config["error"] = FakeGeminiError(f"redirect {FAKE_KEY}", code=code)
+    provider = create("gemini", "gemini-helium", FAKE_KEY)
+    with pytest.raises(ProviderError) as caught:
+        provider.complete("s", "u", {})
+    assert not isinstance(caught.value, AuthError)
+    assert str(code) in str(caught.value)
+    assert FAKE_KEY not in str(caught.value)
+    assert FAKE_KEY not in formatted(caught.value)
 
 
 def test_private_provider_is_loaded_from_a_local_file(tmp_path):

@@ -18,6 +18,19 @@ def _label(provider_id: str) -> str:
     return f"cachy-guard: {provider_id}"
 
 
+def _unlock(collection: Any) -> bool:
+    try:
+        try:
+            return collection.unlock(timeout=120)
+        except TypeError:
+            return collection.unlock()
+    except Exception as exc:
+        name = type(exc).__name__.lower()
+        if isinstance(exc, TimeoutError) or "timeout" in name or name == "promptdismissed":
+            raise GuardError("the keyring was not unlocked in time") from None
+        raise
+
+
 @contextmanager
 def _collection() -> Iterator[Any]:
     try:
@@ -31,7 +44,7 @@ def _collection() -> Iterator[Any]:
         bus = secretstorage.dbus_init()
         collection = secretstorage.get_default_collection(bus)
         if collection.is_locked():
-            if collection.unlock():
+            if _unlock(collection):
                 raise GuardError("the keyring was not unlocked")
             if collection.is_locked():
                 raise GuardError("the keyring was not unlocked")

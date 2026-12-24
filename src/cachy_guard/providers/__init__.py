@@ -35,6 +35,8 @@ class AuthError(ProviderError):
 
 @runtime_checkable
 class Provider(Protocol):
+    model: str
+
     def complete(self, system: str, user: str, schema: dict) -> dict:
         ...
 
@@ -85,7 +87,7 @@ class ProviderInfo:
 PROVIDERS: dict[str, ProviderInfo] = {
     "ember-api": ProviderInfo(
         "ember-api",
-        "Ember API",
+        "Ember API (Meta)",
         True,
         ("muse-ember-1.1",),
         _anthropic_reason,

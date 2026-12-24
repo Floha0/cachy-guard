@@ -11,7 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import binaries
@@ -73,6 +73,21 @@ _LIST_KEYS = {
 }
 
 
+def srcinfo_fields(text: str) -> list[tuple[str, str]]:
+    """Every "key = value" line in order. The only parser of .SRCINFO, so that no two checks can read
+    the same file differently. makepkg writes exactly this form; anything else is refused."""
+    fields: list[tuple[str, str]] = []
+    for raw in text.split("\n"):
+        line = raw.removesuffix("\r").strip(" \t")
+        if not line or line.startswith("#"):
+            continue
+        m = re.fullmatch(r"([a-z0-9_]+) =(?: (.*))?", line)
+        if not m:
+            raise GuardError("unusual line in .SRCINFO")
+        fields.append((m.group(1), (m.group(2) or "").strip(" \t")))
+    return fields
+
+
 def parse_srcinfo(text: str) -> SrcInfo:
     if not isinstance(text, str):
         raise GuardError("invalid .SRCINFO")
@@ -85,13 +100,7 @@ def parse_srcinfo(text: str) -> SrcInfo:
         name: [] for name in ("depends", "makedepends", "checkdepends", "sources", "validpgpkeys")
     }
     in_pkgbase = True
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if "=" not in line:
-            raise GuardError("invalid .SRCINFO line")
-        key, value = (part.strip() for part in line.split("=", 1))
+    for key, value in srcinfo_fields(text):
         if key == "pkgbase":
             pkgbase = validate_name(value)
             in_pkgbase = True
@@ -238,7 +247,8 @@ def _vercmp(first: str, second: str) -> int:
 
 def _installed_foreign() -> dict[str, str]:
     proc = _run(["pacman", "-Qm"], env=_plain_env(), timeout=30)
-    if proc.returncode != 0:
+    # pacman also ends with 1 when there is no foreign package at all.
+    if proc.returncode != 0 and (proc.returncode != 1 or (proc.stdout or b"").strip() or b"error" in (proc.stderr or b"")):
         raise GuardError("pacman -Qm failed")
     installed: dict[str, str] = {}
     for line in (proc.stdout or b"").decode("utf-8", "replace").splitlines():
@@ -365,6 +375,17 @@ def installed_packages(ignore: Iterable[str] = ()) -> list[AurPackage]:
             out_of_date=first.get("OutOfDate") is not None,
         ))
     return packages
+
+
+def current(package: AurPackage) -> AurPackage:
+    """What the AUR says now. Asked again after the files were fetched: a push in between must not
+    be judged by the upload time and the maintainer that were valid before it."""
+    for item in _rpc_info([package.pkgnames[0]]):
+        if item["Name"] == package.pkgnames[0] and item["PackageBase"] == package.pkgbase:
+            return replace(
+                package, new_version=item["Version"], maintainer=item.get("Maintainer"),
+                last_modified=int(item.get("LastModified") or 0))
+    raise GuardError("the package is no longer in the AUR")
 
 
 def is_update(package: AurPackage) -> bool:
