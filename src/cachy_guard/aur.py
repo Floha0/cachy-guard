@@ -12,6 +12,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 from . import binaries
@@ -294,10 +295,15 @@ def _rpc_info(batch: list[str]) -> list[dict]:
     try:
         with urllib.request.urlopen(request, timeout=RPC_TIMEOUT) as resp:
             data = resp.read(limit + 1)
+            headers = getattr(resp, "headers", None)
     except GuardError:
         raise
     except Exception:
         raise GuardError("AUR RPC request failed") from None
+    try:
+        asked = int(parsedate_to_datetime(headers["Date"]).timestamp())
+    except (TypeError, ValueError, KeyError, OverflowError):
+        asked = 0
     if isinstance(data, str):
         data = data.encode("utf-8", "replace")
     if not isinstance(data, (bytes, bytearray)):
@@ -327,11 +333,11 @@ def _rpc_info(batch: list[str]) -> list[dict]:
         validate_name(item["Name"])
         validate_name(item["PackageBase"])
         maintainer = item.get("Maintainer")
-        if maintainer is not None and not isinstance(maintainer, str):
+        if maintainer is not None and not (isinstance(maintainer, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", maintainer)):
             raise GuardError("invalid AUR RPC response")
         for field in ("LastModified", "NumVotes"):
             value = item.get(field)
-            if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
                 raise GuardError("invalid AUR RPC response")
         popularity = item.get("Popularity")
         if popularity is not None and (
@@ -343,6 +349,7 @@ def _rpc_info(batch: list[str]) -> list[dict]:
             isinstance(out_of_date, bool) or not isinstance(out_of_date, int)
         ):
             raise GuardError("invalid AUR RPC response")
+        item["_asked"] = asked
     return results
 
 
@@ -384,7 +391,7 @@ def current(package: AurPackage) -> AurPackage:
         if item["Name"] == package.pkgnames[0] and item["PackageBase"] == package.pkgbase:
             return replace(
                 package, new_version=item["Version"], maintainer=item.get("Maintainer"),
-                last_modified=int(item.get("LastModified") or 0))
+                last_modified=int(item.get("LastModified") or 0), asked=item.get("_asked", 0))
     raise GuardError("the package is no longer in the AUR")
 
 

@@ -183,8 +183,8 @@ def test_render_cleans_untrusted_and_cuts_wide_rows():
     assert "\x1b[31m" not in "".join(rendered)
     assert "\x07" not in "".join(rendered)
     wide = tui.state_for("T", ["你好世界"], back=False)
-    line = plain(tui.render(wide, 6, 5))[1]
-    assert "你好" in line and "世" not in line
+    line = plain(tui.render(wide, 7, 5))[1]
+    assert line.endswith("你好…")   # never cut silently
 
 
 def test_render_scroll_window_around_cursor():

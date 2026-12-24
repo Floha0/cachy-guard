@@ -88,6 +88,7 @@ def show_result(result: AurResult) -> None:
     for c in result.changes if result.status is Status.NO_AGENT else ():
         if not c.allowed:
             say(f"  ? {c.id}. {clean(c.file)}  {clean(c.note)}", "yellow")
-    for d in result.agent.decisions if result.agent else ():
+    # Rejected ones last, next to the question that may follow.
+    for d in sorted(result.agent.decisions, key=lambda d: not d.approved) if result.agent else ():
         mark, color = ("✓", "green") if d.approved else ("✗", "red")
         say(f"  {mark} {d.change.id}. {clean(d.change.file)}  {clean(d.reason)}", color)

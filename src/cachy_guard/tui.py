@@ -97,8 +97,11 @@ def _cut(text: str, width: int) -> str:
     out, used = [], 0
     for c in text:
         w = 0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in {"W", "F"} else 1
-        if used + w > width:
-            break
+        if used + w > width:   # never cut silently
+            while out and used + 1 > width:
+                last = out.pop()
+                used -= 0 if unicodedata.combining(last) else 2 if unicodedata.east_asian_width(last) in {"W", "F"} else 1
+            return "".join(out) + "…"
         out.append(c)
         used += w
     return "".join(out)

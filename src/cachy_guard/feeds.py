@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -50,6 +51,7 @@ def _fetch(url: str, limit: int = _MAX_BYTES, data: bytes | None = None) -> byte
         opener = urllib.request.build_opener(_SameHostRedirectHandler())
         with opener.open(request, timeout=TIMEOUT) as response:
             payload = response.read(limit + 1)
+            missing = getattr(response, "length", 0)   # what the server announced and did not send
     except GuardError:
         raise
     except Exception:
@@ -60,6 +62,8 @@ def _fetch(url: str, limit: int = _MAX_BYTES, data: bytes | None = None) -> byte
         raise GuardError("network request failed")
     if len(payload) > limit:
         raise GuardError("response too large")
+    if isinstance(missing, int) and missing > 0:
+        raise GuardError("the answer is not complete")
     return bytes(payload)
 
 
@@ -120,7 +124,7 @@ def arch_news(since: int) -> list[NewsItem]:
         if published_at.tzinfo is None:
             published_at = published_at.replace(tzinfo=timezone.utc)
         published = int(published_at.timestamp())
-        if published <= since:
+        if published <= since or published > time.time() + 24 * 3600:   # a wrong date would hide later news
             continue
         link = clean((node.findtext("link") or "").strip())
         if not link.startswith("https://archlinux.org/"):
@@ -131,8 +135,8 @@ def arch_news(since: int) -> list[NewsItem]:
             published,
             _html_text(node.findtext("description") or ""),
         ))
-    items.sort(key=lambda item: item.published, reverse=True)
-    return items[:20]
+    items.sort(key=lambda item: item.published)
+    return items[:20][::-1]   # the oldest unread ones; the next run shows the rest
 
 
 def _listed_names(data: bytes) -> set[str]:
@@ -146,12 +150,11 @@ def _listed_names(data: bytes) -> set[str]:
 
 def malware_lists() -> tuple[set[str], set[str]]:
     libraries = _listed_names(_fetch(f"{_MALWARE_BASE}/aur-infected/npm-packages.txt", _MAX_BYTES))
-    packages: set[str] = set()
-    for campaign in ("aur-infected", "chaos-rat", "russian-spam"):
-        packages |= _listed_names(_fetch(f"{_MALWARE_BASE}/{campaign}/packages.txt", _MAX_BYTES))
-    if not libraries or not packages:
+    campaigns = [_listed_names(_fetch(f"{_MALWARE_BASE}/{campaign}/packages.txt", _MAX_BYTES))
+                 for campaign in ("aur-infected", "chaos-rat", "russian-spam")]
+    if not libraries or not all(campaigns):
         raise GuardError("malware lists are empty")
-    return libraries, packages
+    return libraries, set().union(*campaigns)
 
 
 def _affects_without_version(vuln: dict, name: str, ecosystem: str) -> bool:

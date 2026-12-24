@@ -188,6 +188,8 @@ def refresh_blacklist(blacklist: lists.Blacklist, notes: list[str]) -> None:
         blacklist.merge("aur-malware-check", "package", packages)
         blacklist.save()
     except GuardError as exc:
+        if not blacklist.has_source("aur-malware-check"):
+            raise GuardError(f"the list of malicious packages was never downloaded: {exc}") from None
         notes.append("aur-malware-check could not be updated, the saved list was used: " + str(exc))
 
 
@@ -300,6 +302,9 @@ def _attempt(result: AurResult, auto: bool, offline: bool) -> None:
                 ui.say(f"  {f.severity.name} {f.title}: {f.excerpt}", "red")
             if any(f.severity >= Severity.CRITICAL for f in found) or not wants_install(result, auto):
                 return
+        now = installed_versions()
+        if package.installed_version not in [now.get(name) for name in package.pkgnames]:
+            raise GuardError("the package was removed or changed in the meantime")
         result.built_version = build.read_pkginfo(paths[0])["pkgver"][0]
         while True:
             try:
@@ -333,7 +338,18 @@ def update_aur(packages: list[AurPackage], ctx: pipeline.Context, auto: bool, re
 
 def _install(result: AurResult, auto: bool, ctx: pipeline.Context) -> None:
     ui.step(f"Building {result.package.pkgbase} in a sandbox")
-    build_and_install(result, auto)
+    try:
+        build_and_install(result, auto)
+    except KeyboardInterrupt:   # pacman was allowed to finish, so the package may be installed
+        now = _or_empty(installed_versions, RunRecord(0, "", ""))
+        if result.built_version and result.built_version in [now.get(n) for n in result.package.pkgnames]:
+            result.status, result.detail = Status.UPDATED, ""
+        raise
+    finally:
+        _approve(result, ctx)
+
+
+def _approve(result: AurResult, ctx: pipeline.Context) -> None:
     if result.status is Status.UPDATED and result.snapshot:
         try:
             ctx.approvals.record(result.package.pkgbase, result.snapshot.commit, result.package.maintainer)
@@ -398,9 +414,13 @@ def _update_all(
     record.flatpak_skipped = [replace(p, reason="not reached") for p in flat]
     try:
         if update_pacman(repo, auto, record):
-            if packages:
-                update_aur(
-                    packages, make_context(settings, provider, record, auto, unavailable), auto, record)
+            try:
+                ctx = make_context(settings, provider, record, auto, unavailable) if packages else None
+            except GuardError as exc:   # Flatpak does not need it
+                ctx, record.aur = None, [AurResult(p, detail=str(exc)) for p in packages]
+                ui.error(str(exc))
+            if ctx:
+                update_aur(packages, ctx, auto, record)
         else:
             why = "the repository update did not complete"
             record.aur = [AurResult(p, detail=why) for p in packages]

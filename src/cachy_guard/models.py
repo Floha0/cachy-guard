@@ -38,6 +38,7 @@ class AurPackage:
     votes: int = 0
     popularity: float = 0.0
     out_of_date: bool = False
+    asked: int = 0                   # time of the AUR server when it gave this answer, 0 if unknown
 
 
 @dataclass(frozen=True)

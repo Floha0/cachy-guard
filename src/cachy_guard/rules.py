@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 from cachy_guard.models import AurPackage, Finding, Severity, Snapshot
 
 _TITLES = {
+    "odd-address": "Address with letters that may only look like Latin ones",
     "pipe-to-shell": "Download piped into a shell",
     "decode-exec": "Decoded content executed",
     "reverse-shell": "Reverse shell",
@@ -205,6 +206,8 @@ def _joined_lines(text: str) -> list[tuple[int, str]]:
 _ARRAY_START_RE = re.compile(r"^(\s*(?:(?:local|declare|readonly)\s+(?:-\w+\s+)*)?[A-Za-z_][A-Za-z0-9_]*\+?=\()(.*)$")
 _PLAIN_WORD_RE = re.compile(r"[a-z0-9@_+][a-z0-9@._+-]*(?:[<>=]+[A-Za-z0-9._:+-]+)?(?::)?")
 MAX_LINE = 4000
+# A Cyrillic letter in a host name looks like a Latin one; "xn--" is the same thing written in ASCII.
+_ODD_HOST_RE = re.compile(r"://[^/\s\"']*(?:[^\x00-\x7f]|xn--)", re.IGNORECASE)
 
 
 def _array_lines(lines: list[tuple[int, str]]) -> list[tuple[str, bool]]:
@@ -661,6 +664,17 @@ def _insecure_severity(value: str) -> Severity | None:
     return None
 
 
+def _pieces(lines: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    """Cut the rest of a very long line into overlapping pieces, so that its end is checked as well."""
+    out: list[tuple[int, str]] = []
+    for number, line in lines:
+        out.append((number, line))
+        if len(line) > MAX_LINE and not is_comment(line):
+            # The prefix keeps a piece that happens to start with "#" from looking like a comment.
+            out += [(number, "; " + line[i:i + MAX_LINE - 2]) for i in range(MAX_LINE - 300, len(line), MAX_LINE - 302)]
+    return out
+
+
 def scan(snapshot: Snapshot, package: AurPackage, previous_maintainer: str | None = None) -> list[Finding]:
     findings: list[Finding] = []
     seen: set[tuple[str, str, int]] = set()
@@ -722,7 +736,7 @@ def scan(snapshot: Snapshot, package: AurPackage, previous_maintainer: str | Non
         is_pkgbuild = base == "PKGBUILD"
         is_install = fname.endswith(".install")
         is_srcinfo = base == ".SRCINFO"
-        lines = _joined_lines(text)
+        lines = _pieces(_joined_lines(text))
         is_shell = _is_shell_file(fname, text)
         array_lines = _array_lines(lines)
         for idx, (lineno, line) in enumerate(lines):
@@ -734,7 +748,7 @@ def scan(snapshot: Snapshot, package: AurPackage, previous_maintainer: str | Non
                 # Regexes on huge lines are slow and nobody reads them: flag it, check the start.
                 bad = _has_bad_char(line[MAX_LINE:])
                 add("long-line", Severity.HIGH if is_shell else Severity.MEDIUM, fname, lineno, stripped,
-                    f"{len(line)} characters, only the first {MAX_LINE} were checked")
+                    f"{len(line)} characters, too long to be read by a person")
                 if bad:
                     add("bidi-or-invisible", Severity.CRITICAL, fname, lineno, stripped)
                 line = code = line[:MAX_LINE]
@@ -745,6 +759,8 @@ def scan(snapshot: Snapshot, package: AurPackage, previous_maintainer: str | Non
                 add("ai-bait", Severity.HIGH, fname, lineno, stripped)
             if is_comment(line):
                 continue
+            if _ODD_HOST_RE.search(line):
+                add("odd-address", Severity.HIGH, fname, lineno, ascii(stripped))
             if is_shell and _has_odd_blank(line):
                 add("odd-blank", Severity.HIGH, fname, lineno, stripped)
             if _SECRET_RE.search(code):

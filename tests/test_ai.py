@@ -385,7 +385,7 @@ def test_user_prompt_contents_and_order():
         "https://example.invalid/news",
     ]:
         assert text in user
-    assert "untouched secret999" not in user
+    assert "untouched secret999" in user   # a change may start to use it
     assert "a note" in user
     assert user.index("mypkg") < user.index("Change 7:")
     assert user.index("Change 7:") < user.index("Change 9:")

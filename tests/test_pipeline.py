@@ -189,3 +189,16 @@ def test_chosen_but_unavailable_ai_is_no_approval(env, monkeypatch):
     assert env(model="no AI")[0].status is Status.PENDING          # the direct route needs no agent
     result = env(pkgbuild("1.1.0", sums=f"'{B}'", extra="_x=1\n"), model="no AI")[0]
     assert result.status is Status.CHECK_FAILED and "HTTP 500" in result.detail
+
+
+def test_clock_that_is_ahead_does_not_shorten_the_wait(env):
+    asked = lambda p: replace(p, asked=NOW - 3 * DAY, last_modified=NOW - 3 * DAY - 60)
+    assert env(wait=True, later=asked)[0].status is Status.WAITING
+    assert env(wait=True, later=lambda p: replace(p, asked=NOW))[0].status is Status.PENDING
+
+
+def test_model_sees_a_file_that_the_build_starts_to_use(env):
+    helper = {"helper.py": "print('old content')\n", "LICENSE": "legal text\n"}
+    result, model = env(pkgbuild("1.1.0", sums=f"'{B}'", extra="build() {\n  python3 helper.py\n}\n"), files=helper, base=helper)
+    assert result.route == "agent" and "print('old content')" in model.prompts[0]
+    assert "legal text" not in model.prompts[0] and 'not shown: "LICENSE"' in model.prompts[0]

@@ -90,7 +90,7 @@ def test_arch_news_filters_sorts_and_strips_html(fake):
     assert request.get_header("User-agent") == "cachy-guard"
 
 
-def test_arch_news_at_most_twenty_newest(fake):
+def test_arch_news_oldest_twenty_first_so_that_the_next_run_shows_the_rest(fake):
     base = datetime(2025, 1, 1, tzinfo=timezone.utc)
     fake.routes[NEWS] = rss("".join(
         item(f"N{i}", "https://archlinux.org/news/x/", base + timedelta(days=i))
@@ -98,8 +98,22 @@ def test_arch_news_at_most_twenty_newest(fake):
     ))
     news = feeds.arch_news(0)
     assert len(news) == 20
-    assert news[0].title == "N24"
-    assert news[-1].title == "N5"
+    assert news[0].title == "N19" and news[-1].title == "N0"
+    assert [n.title for n in feeds.arch_news(news[0].published)] == ["N24", "N23", "N22", "N21", "N20"]
+
+
+def test_news_from_the_future_cannot_hide_later_news(fake):
+    now = datetime.now(timezone.utc)
+    fake.routes[NEWS] = rss(item("far", "https://archlinux.org/news/x/", now + timedelta(days=900))
+                            + item("real", "https://archlinux.org/news/y/", now - timedelta(days=1)))
+    assert [n.title for n in feeds.arch_news(0)] == ["real"]
+
+
+def test_incomplete_answer_is_refused(fake, monkeypatch):
+    monkeypatch.setattr(FakeResponse, "length", 990, raising=False)
+    fake.routes[NEWS] = rss("")
+    with pytest.raises(GuardError, match="not complete"):
+        feeds.arch_news(0)
 
 
 @pytest.mark.parametrize("payload", [

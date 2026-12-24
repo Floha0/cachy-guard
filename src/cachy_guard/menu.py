@@ -171,7 +171,7 @@ def trust_menu(settings: state.Settings) -> None:
             found = list(pool.map(sources, packages))
     trust = state.Trust()
     rows = [(p, s) for p, s in zip(packages, found) if s is not None and p.maintainer]
-    labels = [f"{p.pkgbase}  ·  {p.maintainer}  ·  {', '.join(sorted(s)) or 'local files'}" for p, s in rows]
+    labels = [f"{p.pkgbase}  ·  {p.maintainer}  ·  {f'{len(s)} sources: ' if len(s) > 1 else ''}{', '.join(sorted(s)) or 'local files'}" for p, s in rows]
     before = {i for i, (p, s) in enumerate(rows) if trust.holds(p.pkgbase, p.maintainer, s)}
     after = tui.checklist(
         "Trusted sources: version and checksum updates install without the 2-day wait",

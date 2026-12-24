@@ -106,7 +106,7 @@ def _evaluate(result: AurResult, ctx: Context, installed: bool) -> None:
     if ctx.wait and not installed and not (trusted and result.route == "direct"):
         # AUR server time; the date inside a git commit could be forged.
         result.ready_at = (package.last_modified or ctx.now) + WAITING_PERIOD
-        if ctx.now < result.ready_at:
+        if min(ctx.now, package.asked or ctx.now) < result.ready_at:   # the clock of this computer may be ahead
             result.status, result.detail = Status.WAITING, "younger than 2 days"
             return
 

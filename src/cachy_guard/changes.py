@@ -285,7 +285,7 @@ def classify(
         add("file", path, 0, before, after, inert, "not used by the build" if inert else _hidden(snapshot, path, "file added, removed or changed"))
     for path in sorted(snapshot.entries):   # it changed unseen while nothing used it
         if (INERT_FILES.fullmatch(path) and snapshot.entries.get(path) == snapshot.base_entries.get(path)
-                and not _is_inert(snapshot, path) and _unused(old_text, path)):
+                and not _is_inert(snapshot, path) and _unused(_build_text(snapshot.base_files), path)):
             add("file", path, 0, "", snapshot.files.get(path, ""), False, "the build uses this file from now on")
     if snapshot.commit != snapshot.base_commit and not rows:
         add("text", "", 0, "", "", True, "no difference that matters")
@@ -293,8 +293,18 @@ def classify(
 
 
 def _is_inert(snapshot: Snapshot, path: str) -> bool:
-    return (bool(INERT_FILES.fullmatch(path)) and _unused(snapshot.files.get("PKGBUILD", ""), path)
+    return (bool(INERT_FILES.fullmatch(path)) and _unused(_build_text(snapshot.files), path)
             and path not in snapshot.symlinks)
+
+
+def _build_text(files: dict[str, str]) -> str:
+    """.SRCINFO as well: there makepkg has written out what a pattern such as *.patch stands for."""
+    return files.get("PKGBUILD", "") + "\n" + files.get(".SRCINFO", "")
+
+
+def unseen_files(snapshot: Snapshot) -> list[str]:
+    """Files of the package that the build does not use, whose text need not be judged."""
+    return [path for path in sorted(snapshot.files) if _is_inert(snapshot, path)]
 
 
 def _unused(pkgbuild: str, path: str) -> bool:

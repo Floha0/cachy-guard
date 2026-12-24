@@ -105,6 +105,7 @@ def test_critical_content_in_the_built_package_cannot_be_accepted(world, monkeyp
     monkeypatch.setattr(cli.build, "install", lambda *a, **k: world.log.append("install"))
     monkeypatch.setattr(cli.build, "read_pkginfo", lambda path: {"pkgver": ["2-1"]})
     monkeypatch.setattr(cli.ui, "ask", lambda q: "y")
+    monkeypatch.setattr(cli, "installed_versions", lambda: {"demo": PKG.installed_version})
     for severity, installed in ((Severity.CRITICAL, False), (Severity.HIGH, True)):
         monkeypatch.setattr(cli.build, "inspect", lambda *a: [Finding("r", severity, "t", "f", 1, "x")])
         cli._attempt(AurResult(PKG, SNAP, Status.PENDING), False, True)
@@ -121,6 +122,11 @@ def test_failed_feed_is_mentioned(world, monkeypatch):
     monkeypatch.setattr(cli.feeds, "arch_news", down)
     record = RunRecord(1, "auto", "m")
     cli.read_news(record)
+    with pytest.raises(GuardError, match="never downloaded"):
+        cli.make_context(world.settings, object(), record, True)
+    saved = cli.lists.Blacklist.load()
+    saved.merge("aur-malware-check", "package", {"bad"})
+    saved.save()
     ctx = cli.make_context(world.settings, object(), record, True)
     assert len(record.notes) == 2 and ctx.blacklist.entries()
 
@@ -309,3 +315,35 @@ def test_auto_without_a_chosen_service_does_not_open_a_menu(monkeypatch, tmp_pat
     assert cli.main(["--auto"]) == 7
     with pytest.raises(GuardError, match="no AI service"):
         cli.menu.connect("", "", ask=False)
+
+
+def test_without_any_malware_list_only_aur_updates_are_left_out(world, monkeypatch):
+    def down(*a):
+        raise GuardError("offline")
+    monkeypatch.setattr(cli.feeds, "malware_lists", down)
+    assert cli.update(world.settings, True, True) == 3
+    assert "build" not in world.log and "pacman" in world.log
+    assert "never downloaded" in world.reports[0].aur[0].detail
+
+
+@pytest.mark.parametrize("now, status", [("2-1", Status.UPDATED), ("1-1", Status.CHECK_FAILED)])
+def test_ctrl_c_during_the_last_step_does_not_lose_what_was_installed(world, monkeypatch, now, status):
+    def install(result, auto):
+        result.built_version = "2-1"
+        raise KeyboardInterrupt
+    monkeypatch.setattr(cli, "build_and_install", install)
+    monkeypatch.setattr(cli, "installed_versions", lambda: {"linux": "2", "demo": now})
+    assert cli.update(world.settings, True, True) == 3
+    assert world.reports[0].aur[0].status is status
+    assert bool(state.Approvals().get("demo")) is (status is Status.UPDATED)
+
+
+@pytest.mark.parametrize("now", [{}, {"demo": "9-9"}])
+def test_package_removed_or_changed_during_the_run_is_not_installed(world, monkeypatch, tmp_path, now):
+    monkeypatch.setattr(cli.build, "build", lambda *a, **k: [tmp_path / "x"])
+    monkeypatch.setattr(cli.build, "select_installed", lambda paths, p: paths)
+    monkeypatch.setattr(cli.build, "inspect", lambda *a: [])
+    monkeypatch.setattr(cli.build, "install", lambda *a, **k: pytest.fail("installed"))
+    monkeypatch.setattr(cli, "installed_versions", lambda: now)
+    with pytest.raises(GuardError, match="meantime"):
+        cli._attempt(AurResult(PKG, SNAP, Status.PENDING), True, True)

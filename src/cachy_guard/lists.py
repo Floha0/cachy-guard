@@ -690,6 +690,9 @@ class Blacklist:
     def entries(self) -> list[dict]:
         return [_entry_copy(e) for e in self._entries]
 
+    def has_source(self, source: str) -> bool:
+        return any(source in entry["sources"] for entry in self._entries)
+
     def merge(self, source: str, kind: str, names: Iterable[str]) -> None:
         if source not in _SOURCES:
             raise GuardError("invalid source")
