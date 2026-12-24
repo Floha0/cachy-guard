@@ -26,6 +26,28 @@ What the program does and why is described in the [README](../README.md). This f
 | One change, one number, one exact answer | A summary answer could hide a change the model did not look at. |
 | `/boot` is copied before the snapshot | The snapshot then contains the matching `/boot`. |
 
+## Routing of changes
+
+Direct, without the agent:
+
+- a higher `pkgver` or a new `pkgrel`
+- checksums that change together with `pkgver`
+- the version number inside a download address
+- plain text in the description, licence and comments (nothing that a shell could execute)
+- removed dependencies, new ones from the official repositories, and optional ones, which are never installed automatically
+- files such as `.gitignore` or `LICENSE`, if the PKGBUILD does not mention them
+- new dependencies on your own whitelist (menu)
+
+To the agent, if at least one change is not in the list above. In particular:
+
+- a checksum that changed although the version did not, or a file with the same address but new content
+- a checksum set to `SKIP`, a lower version, an `epoch`
+- a new download address, or a new maintainer (also when an orphaned package was adopted)
+- new dependencies that can download code themselves (`npm`, `bun`, `python-pip`, `curl`, `cargo`, ...), even from the official repositories, unless they are on your whitelist
+- any change in the build code, a patch or an `.install` script
+- changed signing keys, package names or `replaces` entries
+- anything new that the fixed rules find suspicious, for example access to secrets or text that addresses an AI
+
 ## Private AI services
 
 A file `src/cachy_guard/providers/local_<name>.py` adds an AI service of your own. Git ignores these files. The file defines `INFO`, a `ProviderInfo` whose `factory` returns an object with `complete()` and `check()`; see `providers/__init__.py`.

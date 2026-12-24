@@ -2,14 +2,13 @@
 
 **English** | [Türkçe](README.tr.md)
 
-An updater for CachyOS and Arch Linux in the style of `cachy-update`. The difference: every AUR update is checked for security risks before anything is built, and only what passed gets installed.
+An updater for CachyOS and Arch Linux in the style of `cachy-update`. The difference: every AUR update is checked for security risks before anything is built, and only what passed gets installed. Repository and Flatpak packages are updated without this check.
 
 It covers cyber risk (malware, hijacked packages, malicious libraries). It does not try to predict whether an update breaks something; that is what the backup step is for.
 
 ## Contents
 
 - [How a run works](#how-a-run-works)
-- [What is checked and what is not](#what-is-checked-and-what-is-not)
 - [How an AUR update is decided](#how-an-aur-update-is-decided)
 - [Whitelist: what passes without the agent](#whitelist-what-passes-without-the-agent)
 - [Blacklist and news sources](#blacklist-and-news-sources)
@@ -39,14 +38,6 @@ The program opens a menu (↑↓ and Enter) with the settings. **Continue** asks
 | Blacklisted, critical finding, or check not completed | never installed | never installed, no question |
 | Updates younger than 2 days | wait (see [below](#the-weak-spot-and-trusted-sources)) | no waiting |
 | Backup fails | stops before anything is updated | asks, default answer **no** |
-
-## What is checked and what is not
-
-| Source | Security check | Why |
-|---|---|---|
-| Repositories (pacman) | no | Signed packages built by the distribution. They never go to the agent. |
-| AUR | yes | Anyone can upload or adopt a package, and its build script runs on your computer. |
-| Flatpak | no | Updated and reported only. |
 
 ## How an AUR update is decided
 
@@ -78,44 +69,26 @@ flowchart TD
 
 ## Whitelist: what passes without the agent
 
-Most AUR updates only raise a version number. In a sample of 345 past updates of 19 packages, 250 (72%) would have passed without the agent. These changes need no AI:
+Most AUR updates only raise a version number. In a sample of 345 past updates of 19 packages, 250 (72%) would have passed without the agent.
 
-- a higher `pkgver` or a new `pkgrel`
-- checksums that change together with `pkgver`
-- the version number inside a download address
-- plain text in the description, licence and comments (nothing that a shell could execute)
-- removed dependencies, new ones from the official repositories, and optional ones, which are never installed automatically
-- files such as `.gitignore` or `LICENSE`, if the PKGBUILD does not mention them
-- new dependencies on your own whitelist (menu)
+- **Passes directly:** a higher version with its new checksums, the version number inside a download address, plain text such as the description, and ordinary dependencies from the official repositories or from your own whitelist (menu).
+- **Goes to the agent:** everything else, even if it is only one change. For example a new download address or maintainer, a checksum that changed without a new version, changed build code or `.install` scripts, and new dependencies that can download code themselves (`npm`, `bun`, `curl`, ...).
 
-If **at least one** change is something else, the update goes to the agent. In particular:
-
-- a checksum that changed although the version did not, or a file with the same address but new content
-- a checksum set to `SKIP`, a lower version, an `epoch`
-- a new download address, or a new maintainer (also when an orphaned package was adopted)
-- new dependencies that can download code themselves (`npm`, `bun`, `python-pip`, `curl`, `cargo`, ...), even from the official repositories, unless they are on your whitelist
-- any change in the build code, a patch or an `.install` script
-- changed signing keys, package names or `replaces` entries
-- anything new that the fixed rules find suspicious, for example access to secrets or text that addresses an AI
+The full list is in [docs/DESIGN.md](docs/DESIGN.md#routing-of-changes).
 
 ## Blacklist and news sources
 
-A hit blocks the update at once. The agent is not asked, and manual mode cannot override it. The blacklist contains names of libraries and AUR packages from three places, merged into one list:
+A hit blocks the update at once. The agent is not asked, and manual mode cannot override it. Three sources are merged into one list:
 
 | Source | Used for |
 |---|---|
 | Your own entries (menu) | anything you want to block; starts with four libraries from the 2026 AUR attacks |
-| [aur-malware-check](https://github.com/lenucksi/aur-malware-check) | names of known malicious AUR packages and libraries, refreshed before AUR updates are checked |
-| [OSV](https://osv.dev) | lookup of every library that an update adds through an install command (npm, bun, pip, cargo, go, gem, ...) or `package.json` |
+| [aur-malware-check](https://github.com/lenucksi/aur-malware-check) | known malicious AUR packages and libraries |
+| [OSV](https://osv.dev) | lookup of every library that an update newly installs (npm, bun, pip, cargo, ...) |
 
-- **Entries never leave on their own.** If a source drops a name, the entry stays active and the menu shows it as "your decision". Only you can switch it off.
-- If a source cannot be reached, the saved list is used and the report says so. If OSV cannot be reached for a new library, the update is not installed.
-- If OSV knows only some malicious versions of a library and the update names no version, this becomes a change of its own that the agent has to approve.
-- Some patterns are treated like a blacklist hit: a download piped into a shell, decoded code that is executed, a reverse shell, network access or package managers in an `.install` script, invisible or text-reversing characters.
-
-[Arch Linux news](https://archlinux.org/news/) since the last report is added to the agent's input and to the report. News can only make a decision stricter.
-
-The program itself fetches these three sources from fixed addresses. OSV receives only the name, ecosystem and, if known, version of a new library.
+- **Entries never leave on their own.** If a source drops a name, it stays blocked until you decide otherwise in the menu.
+- Dangerous patterns block as well, for example a download piped into a shell, hidden code that is executed, or network access in an `.install` script.
+- [Arch Linux news](https://archlinux.org/news/) since the last report goes to the agent and into the report. It can only make a decision stricter.
 
 ## The agent
 
@@ -145,7 +118,7 @@ The agent is a language model that reads the changes and rates their security ri
 
 ## Token use and cost
 
-Only updates that go to the agent cost anything; the direct route is free. Estimate for **one AUR package**:
+Only updates that go to the agent cost anything; the direct route is free. Estimate for **one AUR package**, with standard prices as of 25 December 2026. The price page of each service is what counts.
 
 | Tokens per package | Input | Output |
 |---|---|---|
@@ -157,16 +130,13 @@ Only updates that go to the agent cost anything; the direct route is free. Estim
 | `muse-ember-1.1` | $0.07 | $0.35 | $0.0010 |
 | `claude-haiku-5-5` | $0.10 | $0.50 | $0.0015 |
 | `gemini-3.5-flash-lite` | $0.30 | $2.50 | $0.0063 |
-| `gemini-3.8-flash` * | $1.50 | $7.50 | $0.022 |
+| `gemini-3.8-flash` | $1.50 | $7.50 | $0.022 |
 | `gemini-helium` | $1.50 | $7.50 | $0.022 |
 | `claude-sonnet-5-6` | $2.00 | $10.00 | $0.030 |
 | `claude-opus-5-6` | $4.00 | $20.00 | $0.059 |
 | `gemini-4-carbon` | $4.00 | $20.00 | $0.059 |
 
-\* Half of this until 31 December 2026.
-
-- The token numbers were measured with `muse-ember-1.1` while 19 installed packages were checked as a whole. The costs of the other models assume the same numbers; they count tokens differently and may think more or less, so their real cost can differ clearly.
-- Prices are the standard rates in US dollars as of 25 December 2026, without taxes, free tiers or discounts. Check the price page of your service before relying on them.
+Tokens were measured with `muse-ember-1.1` while 19 packages were checked as a whole.
 
 ## The weak spot and trusted sources
 
@@ -181,31 +151,20 @@ For developers you trust, **Trusted AUR sources** in the menu removes this wait:
 
 ## Build sandbox and final check
 
-Approved packages are built with `makepkg` inside `bwrap`:
+Approved packages are built with `makepkg` inside `bwrap`. The build cannot see your home folder, keyring, SSH keys or private GPG keys, cannot use `sudo`, and has no network while compiling (if a build needs it, manual mode asks whether to allow it).
 
-- The build cannot see your home folder, keyring, SSH keys or private GPG keys, and cannot use `sudo`.
-- Network access exists only while sources are downloaded and prepared, not while compiling. If compiling fails and the output points to the missing network, manual mode offers a retry with network access. Auto mode skips the package.
-- Sources, checksums, dependencies, package names and signing keys in `.SRCINFO` must match the PKGBUILD.
+The finished package is then compared with the installed version. Something unexpected, such as a new setuid file, pacman hook or automatically started service, is not installed in auto mode; manual mode asks, default **no**. The contents of programs are not examined.
 
-The finished package is then compared with the installed version. A new setuid file, pacman hook, automatically started service or similar is not installed in auto mode; manual mode asks, default **no**. An install script that differs from the checked one, an unknown package name or an unsafe path is always refused. The contents of programs are not examined.
-
-Commands that need root come from a fixed list of exact shapes in `privileged.py` (pacman, Timeshift, the read-only comparison and the `/boot` copy). Everything else is refused.
+The program itself can run only a fixed list of commands as root.
 
 ## Backup: Timeshift and /boot
 
-Both steps run after the mode was chosen and only if there are updates, always before the first package is touched. The `/boot` copy does not depend on the Timeshift comparison: it has its own check and runs even if the system has not changed. In the other direction there is a link, because a refreshed copy is a change of the system and so calls for a new snapshot.
+Runs after the mode was chosen, only if there are updates, and before the first package is touched.
 
-**1. `/boot` copy.** Timeshift in BTRFS mode does not include `/boot` when it is a separate FAT partition. After restoring an old snapshot, the new kernel in `/boot` and the old modules would not fit together. Therefore:
+1. **`/boot` copy:** Timeshift in BTRFS mode does not include a separate `/boot` partition. The program therefore keeps one copy in `/var/lib/cachy-guard/boot` and rewrites only changed files. This does not depend on the Timeshift comparison.
+2. **Timeshift snapshot:** created if the system differs from the newest snapshot (manual mode asks first). Because the copy is refreshed before it, every new snapshot contains its matching `/boot`.
 
-- One copy is kept in `/var/lib/cachy-guard/boot`. Files are compared by checksum, only changed ones are written, and files deleted from `/boot` are deleted from the copy.
-- The copy lies on the system partition and is refreshed **before** the Timeshift snapshot, so every snapshot contains the `/boot` that belongs to it.
-- If `/boot` is not mounted separately, this step does nothing.
-
-**2. Timeshift snapshot.** The system is compared with the newest snapshot, read-only, and the comparison stops at the first difference. If there is one, if there is no snapshot yet, or if the comparison fails, a new snapshot is created (manual mode asks first). Places that change all the time, such as logs, caches and `/home`, are ignored.
-
-Timeshift runs only once at a time. If its window is open, manual mode asks you to close it and tries again; auto mode stops.
-
-`--no-backup` skips both steps. Snapshots are never deleted automatically; remove old ones in Timeshift.
+Snapshots are never deleted automatically. `--no-backup` skips both steps.
 
 To go back after a kernel update, restore the snapshot in Timeshift and, before restarting, copy the folder `/var/lib/cachy-guard/boot/` of that same snapshot back to `/boot/`.
 

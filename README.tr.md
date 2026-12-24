@@ -2,7 +2,7 @@
 
 [English](README.md) | **Türkçe**
 
-CachyOS ve Arch Linux için `cachy-update` tarzında bir güncelleyici. Farkı: her AUR güncellemesi, herhangi bir şey derlenmeden önce güvenlik riskine karşı kontrol edilir ve yalnızca kontrolden geçen kurulur.
+CachyOS ve Arch Linux için `cachy-update` tarzında bir güncelleyici. Farkı: her AUR güncellemesi, herhangi bir şey derlenmeden önce güvenlik riskine karşı kontrol edilir ve yalnızca kontrolden geçen kurulur. Depo ve Flatpak paketleri bu kontrol olmadan güncellenir.
 
 Kapsamı siber risktir (zararlı yazılım, ele geçirilmiş paketler, zararlı kütüphaneler). Bir güncellemenin bir şeyi bozup bozmayacağını tahmin etmeye çalışmaz; yedek adımı bunun içindir.
 
@@ -11,7 +11,6 @@ Programın menüleri ve raporları İngilizcedir.
 ## İçindekiler
 
 - [Bir çalıştırmanın akışı](#bir-çalıştırmanın-akışı)
-- [Ne kontrol edilir, ne edilmez](#ne-kontrol-edilir-ne-edilmez)
 - [Bir AUR güncellemesine nasıl karar verilir](#bir-aur-güncellemesine-nasıl-karar-verilir)
 - [Whitelist: ajana gitmeden geçenler](#whitelist-ajana-gitmeden-geçenler)
 - [Blacklist ve haber kaynakları](#blacklist-ve-haber-kaynakları)
@@ -41,14 +40,6 @@ Program, ayarların bulunduğu bir menü açar (↑↓ ve Enter). **Continue** m
 | Blacklist'e giren, kritik bulgusu olan veya kontrolü tamamlanamayan | asla kurulmaz | asla kurulmaz, sorulmaz |
 | 2 günden yeni güncellemeler | bekler ([aşağıya](#zayıf-nokta-ve-güvenilir-kaynaklar) bak) | beklemez |
 | Yedek alınamazsa | hiçbir şey güncellenmeden durur | sorar, varsayılan cevap **hayır** |
-
-## Ne kontrol edilir, ne edilmez
-
-| Kaynak | Güvenlik kontrolü | Neden |
-|---|---|---|
-| Depolar (pacman) | hayır | Dağıtımın derlediği imzalı paketlerdir. Ajana hiç gitmezler. |
-| AUR | evet | Herkes paket yükleyebilir veya sahipsiz bir paketi devralabilir; paketin derleme betiği de senin bilgisayarında çalışır. |
-| Flatpak | hayır | Yalnızca güncellenir ve raporlanır. |
 
 ## Bir AUR güncellemesine nasıl karar verilir
 
@@ -80,44 +71,26 @@ flowchart TD
 
 ## Whitelist: ajana gitmeden geçenler
 
-Çoğu AUR güncellemesi yalnızca sürüm numarasını yükseltir. 19 paketin geçmiş 345 güncellemesinden oluşan bir örnekte 250'si (%72) ajana gitmeden geçerdi. Şu değişiklikler için AI gerekmez:
+Çoğu AUR güncellemesi yalnızca sürüm numarasını yükseltir. 19 paketin geçmiş 345 güncellemesinden oluşan bir örnekte 250'si (%72) ajana gitmeden geçerdi.
 
-- daha yüksek bir `pkgver` veya yeni bir `pkgrel`
-- `pkgver` ile birlikte değişen checksum'lar
-- indirme adresinin içindeki sürüm numarası
-- açıklama, lisans ve yorumlardaki düz metin (shell'in çalıştırabileceği hiçbir şey)
-- kaldırılan bağımlılıklar, resmi depolardan gelen yeni bağımlılıklar ve hiçbir zaman kendiliğinden kurulmayan isteğe bağlı bağımlılıklar
-- PKGBUILD içinde adı geçmiyorsa `.gitignore` veya `LICENSE` gibi dosyalar
-- kendi whitelist'indeki yeni bağımlılıklar (menü)
+- **Doğrudan geçer:** yeni checksum'larıyla birlikte daha yüksek bir sürüm, indirme adresinin içindeki sürüm numarası, açıklama gibi düz metinler ve resmi depolardan ya da kendi whitelist'inden (menü) gelen sıradan bağımlılıklar.
+- **Ajana gider:** tek bir değişiklik bile olsa bunların dışındaki her şey. Örneğin yeni bir indirme adresi veya bakımcı, sürüm değişmeden değişen checksum, değişen derleme kodu veya `.install` betiği ve kendisi kod indirebilen yeni bağımlılıklar (`npm`, `bun`, `curl`, ...).
 
-**En az bir** değişiklik bunların dışındaysa güncelleme ajana gider. Özellikle:
-
-- sürüm değişmediği hâlde değişen checksum veya adresi aynı kaldığı hâlde içeriği değişen dosya
-- `SKIP` olarak ayarlanan checksum, daha düşük bir sürüm, `epoch`
-- yeni indirme adresi veya yeni bakımcı (sahipsiz bir paketin devralınması dahil)
-- kendisi kod indirebilen yeni bağımlılıklar (`npm`, `bun`, `python-pip`, `curl`, `cargo`, ...); whitelist'inde değillerse resmi depodan gelseler bile
-- derleme kodunda, bir yamada veya `.install` betiğinde herhangi bir değişiklik
-- değişen imza anahtarları, paket adları veya `replaces` kayıtları
-- sabit kuralların şüpheli bulduğu yeni her şey, örneğin gizli bilgilere erişim veya AI'a seslenen bir metin
+Tam liste [docs/DESIGN.md](docs/DESIGN.md#routing-of-changes) içinde (İngilizce).
 
 ## Blacklist ve haber kaynakları
 
-Bir eşleşme güncellemeyi hemen engeller. Ajana sorulmaz ve manuel mod da bunu aşamaz. Blacklist, üç yerden gelen kütüphane ve AUR paketi adlarını tek listede birleştirir:
+Bir eşleşme güncellemeyi hemen engeller. Ajana sorulmaz ve manuel mod da bunu aşamaz. Üç kaynak tek listede birleşir:
 
 | Kaynak | Ne için |
 |---|---|
 | Kendi kayıtların (menü) | engellemek istediğin her şey; 2026 AUR saldırılarındaki dört kütüphaneyle başlar |
-| [aur-malware-check](https://github.com/lenucksi/aur-malware-check) | bilinen zararlı AUR paketlerinin ve kütüphanelerin adları, AUR güncellemeleri kontrol edilmeden önce yenilenir |
-| [OSV](https://osv.dev) | bir güncellemenin kurulum komutuyla (npm, bun, pip, cargo, go, gem, ...) veya `package.json` ile eklediği her kütüphanenin sorgulanması |
+| [aur-malware-check](https://github.com/lenucksi/aur-malware-check) | bilinen zararlı AUR paketleri ve kütüphaneler |
+| [OSV](https://osv.dev) | bir güncellemenin yeni kurduğu her kütüphanenin sorgulanması (npm, bun, pip, cargo, ...) |
 
-- **Kayıtlar kendiliğinden çıkmaz.** Bir kaynak bir adı silerse kayıt etkin kalır ve menüde "your decision" olarak görünür. Yalnızca sen kapatabilirsin.
-- Bir kaynağa ulaşılamazsa kayıtlı liste kullanılır ve raporda belirtilir. Yeni bir kütüphane için OSV'ye ulaşılamazsa güncelleme kurulmaz.
-- OSV bir kütüphanenin yalnızca bazı sürümlerini zararlı sayıyorsa ve güncelleme sürüm belirtmiyorsa bu, ajanın onaylaması gereken ayrı bir değişiklik olur.
-- Bazı kalıplar blacklist eşleşmesi gibi işlem görür: indirilen dosyanın doğrudan shell'e verilmesi, çözülüp çalıştırılan gizlenmiş kod, reverse shell, `.install` betiğinde ağ erişimi veya paket yöneticisi, görünmez veya metin yönünü değiştiren karakterler.
-
-Son rapordan bu yana çıkan [Arch Linux haberleri](https://archlinux.org/news/) ajana giden metne ve rapora eklenir. Haberler bir kararı yalnızca sıkılaştırabilir.
-
-Bu üç kaynağı program kendisi, sabit adreslerden çeker. OSV'ye yalnızca yeni kütüphanenin adı, ekosistemi ve biliniyorsa sürümü gönderilir.
+- **Kayıtlar kendiliğinden çıkmaz.** Bir kaynak bir adı silse bile, sen menüden aksine karar verene kadar engelli kalır.
+- Tehlikeli kalıplar da engeller, örneğin indirilen dosyanın doğrudan shell'e verilmesi, gizlenmiş kodun çalıştırılması veya `.install` betiğinde ağ erişimi.
+- Son rapordan bu yana çıkan [Arch Linux haberleri](https://archlinux.org/news/) ajana ve rapora eklenir. Haberler bir kararı yalnızca sıkılaştırabilir.
 
 ## Ajan
 
@@ -147,7 +120,7 @@ Ajan, değişiklikleri okuyup güvenlik riskini değerlendiren bir dil modelidir
 
 ## Token kullanımı ve maliyet
 
-Yalnızca ajana giden güncellemeler ücretlidir; doğrudan yol ücretsizdir. **Bir AUR paketi** için tahmin:
+Yalnızca ajana giden güncellemeler ücretlidir; doğrudan yol ücretsizdir. Aşağıdaki, 25 Aralık 2026 tarihli standart fiyatlarla **bir AUR paketi** için tahmindir. Asıl geçerli olan, her servisin kendi fiyat sayfasıdır.
 
 | Paket başına token | Input | Output |
 |---|---|---|
@@ -159,16 +132,13 @@ Yalnızca ajana giden güncellemeler ücretlidir; doğrudan yol ücretsizdir. **
 | `muse-ember-1.1` | $0.07 | $0.35 | $0.0010 |
 | `claude-haiku-5-5` | $0.10 | $0.50 | $0.0015 |
 | `gemini-3.5-flash-lite` | $0.30 | $2.50 | $0.0063 |
-| `gemini-3.8-flash` * | $1.50 | $7.50 | $0.022 |
+| `gemini-3.8-flash` | $1.50 | $7.50 | $0.022 |
 | `gemini-helium` | $1.50 | $7.50 | $0.022 |
 | `claude-sonnet-5-6` | $2.00 | $10.00 | $0.030 |
 | `claude-opus-5-6` | $4.00 | $20.00 | $0.059 |
 | `gemini-4-carbon` | $4.00 | $20.00 | $0.059 |
 
-\* 31 Aralık 2026'ya kadar bunun yarısı.
-
-- Token sayıları, kurulu 19 paket bütünüyle kontrol edilirken `muse-ember-1.1` ile ölçüldü. Diğer modellerin maliyeti aynı sayılar varsayılarak hesaplandı; onlar token'ları farklı sayar ve daha çok veya daha az düşünebilir, bu yüzden gerçek maliyetleri belirgin biçimde farklı olabilir.
-- Fiyatlar 25 Aralık 2026 tarihli standart fiyatlardır; ABD doları cinsindendir, vergi, ücretsiz kullanım ve indirimler dahil değildir. Bunlara güvenmeden önce servisinin fiyat sayfasına bak.
+Token sayıları, 19 paket bütünüyle kontrol edilirken `muse-ember-1.1` ile ölçüldü.
 
 ## Zayıf nokta ve güvenilir kaynaklar
 
@@ -183,31 +153,20 @@ Güvendiğin geliştiriciler için menüdeki **Trusted AUR sources** bu beklemey
 
 ## Derleme sandbox'ı ve son kontrol
 
-Onaylanan paketler `makepkg` ile `bwrap` içinde derlenir:
+Onaylanan paketler `makepkg` ile `bwrap` içinde derlenir. Derleme; ev klasörünü, anahtarlığını, SSH anahtarlarını ve gizli GPG anahtarlarını göremez, `sudo` kullanamaz ve derleme sırasında ağa erişemez (bir derleme ağa ihtiyaç duyarsa manuel mod izin verip vermediğini sorar).
 
-- Derleme; ev klasörünü, anahtarlığını, SSH anahtarlarını ve gizli GPG anahtarlarını göremez, `sudo` kullanamaz.
-- Ağ erişimi yalnızca kaynaklar indirilip hazırlanırken vardır, derleme sırasında yoktur. Derleme başarısız olur ve çıktı ağ erişiminin olmadığına işaret ederse manuel mod ağ erişimiyle tekrar denemeyi önerir. Auto mod paketi atlar.
-- `.SRCINFO` içindeki kaynaklar, checksum'lar, bağımlılıklar, paket adları ve imza anahtarları PKGBUILD'dekilerle aynı olmalıdır.
+Ardından derlenen paket kurulu sürümle karşılaştırılır. Yeni bir setuid dosyası, pacman hook'u veya kendiliğinden başlayan servis gibi beklenmeyen bir şey varsa auto mod kurmaz; manuel mod sorar, varsayılan **hayır**. Programların içeriği incelenmez.
 
-Ardından derlenen paket kurulu sürümle karşılaştırılır. Yeni bir setuid dosyası, pacman hook'u, kendiliğinden başlayan servis veya benzeri varsa auto mod kurmaz; manuel mod sorar, varsayılan **hayır**. Kontrol edilenden farklı bir kurulum betiği, bilinmeyen bir paket adı veya güvensiz bir dosya yolu her zaman reddedilir. Programların içeriği incelenmez.
-
-Root gerektiren komutlar `privileged.py` içindeki, biçimi tam olarak belirlenmiş sabit bir listeden gelir (pacman, Timeshift, salt okunur karşılaştırma ve `/boot` kopyası). Bunun dışındaki her şey reddedilir.
+Programın kendisi de root olarak yalnızca sabit bir listedeki komutları çalıştırabilir.
 
 ## Yedek: Timeshift ve /boot
 
-İki adım da mod seçildikten sonra, yalnızca güncelleme varsa ve her zaman ilk pakete dokunulmadan önce çalışır. `/boot` kopyası Timeshift karşılaştırmasına bağlı değildir: kendi kontrolü vardır ve sistem değişmemiş olsa bile çalışır. Ters yönde ise bir bağ vardır: yenilenen kopya sistemde bir değişikliktir, bu yüzden yeni bir yedek gerektirir.
+Mod seçildikten sonra, yalnızca güncelleme varsa ve ilk pakete dokunulmadan önce çalışır.
 
-**1. `/boot` kopyası.** `/boot` ayrı bir FAT bölümüyse Timeshift'in BTRFS modu onu yedeğe almaz. Eski bir yedeğe dönüldüğünde `/boot` içindeki yeni kernel ile eski modüller birbirine uymaz. Bu yüzden:
+1. **`/boot` kopyası:** Timeshift'in BTRFS modu ayrı bir `/boot` bölümünü yedeğe almaz. Bu yüzden program `/var/lib/cachy-guard/boot` içinde tek bir kopya tutar ve yalnızca değişen dosyaları yazar. Timeshift karşılaştırmasına bağlı değildir.
+2. **Timeshift yedeği:** sistem en yeni yedekten farklıysa alınır (manuel mod önce sorar). Kopya bundan önce yenilendiği için her yeni yedek kendisine ait `/boot`'u içerir.
 
-- `/var/lib/cachy-guard/boot` içinde tek bir kopya tutulur. Dosyalar checksum ile karşılaştırılır, yalnızca değişenler yazılır ve `/boot`'tan silinenler kopyadan da silinir.
-- Kopya sistem bölümündedir ve Timeshift yedeğinden **önce** yenilenir. Böylece her yedek kendisine ait `/boot`'u içerir.
-- `/boot` ayrı bağlanmıyorsa bu adım hiçbir şey yapmaz.
-
-**2. Timeshift yedeği.** Sistem en yeni yedekle salt okunur karşılaştırılır ve ilk farkta durulur. Fark varsa, henüz hiç yedek yoksa veya karşılaştırma başarısız olursa yeni yedek alınır (manuel mod önce sorar). Log, önbellek ve `/home` gibi sürekli değişen yerler dikkate alınmaz.
-
-Timeshift aynı anda yalnızca bir kez çalışır. Penceresi açıksa manuel mod kapatmanı ister ve tekrar dener; auto mod durur.
-
-`--no-backup` iki adımı da atlar. Yedekler hiçbir zaman kendiliğinden silinmez; eskileri Timeshift'ten sil.
+Yedekler hiçbir zaman kendiliğinden silinmez. `--no-backup` iki adımı da atlar.
 
 Kernel güncellemesinden geri dönmek için yedeği Timeshift'te geri yükle ve yeniden başlatmadan önce aynı yedeğin `/var/lib/cachy-guard/boot/` klasörünü `/boot/` içine geri kopyala.
 
