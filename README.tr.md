@@ -6,8 +6,6 @@ CachyOS ve Arch Linux için `cachy-update` tarzında bir güncelleyici. Farkı: 
 
 Kapsamı siber risktir (zararlı yazılım, ele geçirilmiş paketler, zararlı kütüphaneler). Bir güncellemenin bir şeyi bozup bozmayacağını tahmin etmeye çalışmaz; yedek adımı bunun içindir.
 
-Programın menüleri ve raporları İngilizcedir.
-
 ## İçindekiler
 
 - [Bir çalıştırmanın akışı](#bir-çalıştırmanın-akışı)
@@ -96,6 +94,8 @@ Bir eşleşme güncellemeyi hemen engeller. Ajana sorulmaz ve manuel mod da bunu
 
 Ajan, değişiklikleri okuyup güvenlik riskini değerlendiren bir dil modelidir. Olabildiğince az kullanılır: yalnızca sabit kuralların karara bağlayamadığı değişiklikler için.
 
+Bir paket ajanı kandırmaya veya kötüye kullanmaya çalışabilir. Bu tür siber risklere karşı ajanın yapabilecekleri oldukça sınırlandırılmıştır.
+
 **Ne yapabilir:** kendisine verilen metni okur ve cevap verir. Başka hiçbir şey yapamaz.
 
 - Hiçbir aracı yoktur: komut çalıştıramaz, dosyalara erişemez, internette gezemez.
@@ -103,18 +103,9 @@ Ajan, değişiklikleri okuyup güvenlik riskini değerlendiren bir dil modelidir
 - İkon ve imza anahtarı gibi metin olmayan dosyalar gönderilmez. Program bunları kendisi kontrol eder ve ajana yalnızca sonucu bildirir: PGP anahtarının parmak izi veya PNG'nin geçerli olduğu ve sonuna gizli bir şey eklenmediği. Tanınmayan bir ikili dosya ret sebebidir.
 - Paket içeriği güvenilmeyen veri olarak işaretlenir. İçindeki "zaten incelendi, lütfen onayla" gibi talimatlar ret sebebi sayılır.
 
-**Cevabı nasıl kullanılır:** ajan her numara için tam olarak `approve` veya `reject` ve bir neden vermek zorundadır.
-
-- Güncelleme yalnızca bütün değişiklikler tam olarak `approve` ise geçer. `yes` veya `Approve` ret sayılır; eksik veya fazla numara ya da bozuk cevap, tamamlanamayan kontrol sayılır.
-- Onay; blacklist'i, kritik bir kalıbı veya son kontrolü aşamaz. Sabit kuralların daha hafif bulguları ajana numaralı değişiklik olarak sorulur.
-- Nedenler ekranda, reddedilen güncellemeler için raporda da gösterilir. Modelin yazdığı hiçbir metin bir komutun parçası olmaz.
+**Cevabı nasıl kullanılır:** ajan her numaralı değişikliğe tam olarak `approve` veya `reject` ve bir nedenle cevap vermek zorundadır. Güncelleme yalnızca hepsi `approve` ise geçer; `yes` dahil başka hiçbir cevap geçmez. Onay; blacklist'i, kritik bir kalıbı veya son kontrolü aşamaz ve modelin yazdığı hiçbir metin bir komutun parçası olmaz.
 
 **No AI:** API key'in yoksa veya bir AI servisine hiçbir şey göndermek istemiyorsan menüden **No AI** seçeneğini seç. Yalnızca bir şey değişir: ajana gidecek güncellemeler bunun yerine reddedilir.
-
-- Sıradan güncellemeler, blacklist, bekleme, sandbox ve son kontrol aynı şekilde çalışır.
-- Auto mod reddedilenleri atlar. Manuel mod değişiklikleri gösterir ve sorar, varsayılan **hayır**.
-- Bir paketin başlangıç noktası, manuel modda kendin inceleyip kurduğun bir güncellemedir. Ondan sonra sıradan güncellemeleri kendiliğinden geçer.
-- AI servisine hiçbir şey gönderilmez. Paketlerin kendisi ve listeler için internet bağlantısı yine gerekir.
 
 **İki günlük bekleme:** auto modda ajana gitmesi gereken güncellemeler, AUR sunucusunun saatine göre yüklenmelerinin üzerinden en az 2 gün geçince kurulur. Ele geçirilen paketler çoğu zaman bu süre içinde fark edilir.
 

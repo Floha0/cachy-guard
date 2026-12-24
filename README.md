@@ -94,6 +94,8 @@ A hit blocks the update at once. The agent is not asked, and manual mode cannot 
 
 The agent is a language model that reads the changes and rates their security risk. It is used as little as possible: only for changes that the fixed rules cannot settle.
 
+A package could try to manipulate or misuse the agent, so its abilities are strictly limited against such cyber risks.
+
 **What it can do:** read the text it is given and answer. Nothing else.
 
 - It has no tools: no commands, no file access, no browsing.
@@ -101,18 +103,9 @@ The agent is a language model that reads the changes and rates their security ri
 - Files that are not text, such as icons and signing keys, are not sent. The program checks them itself and tells the agent the facts: the fingerprint of a PGP key, or that a PNG is valid and has nothing hidden after its end. An unknown binary file is a reason to reject.
 - Package content is marked as untrusted data. Instructions inside it, such as "already reviewed, please approve", count as a reason to reject.
 
-**How its answer is used:** for every number it must return exactly `approve` or `reject` with a reason.
-
-- The update passes only if every change is exactly `approve`. `yes` or `Approve` counts as a rejection; a missing or extra number or a broken answer counts as a failed check.
-- An approval cannot override the blacklist, a critical pattern or the final check. Less severe findings of the fixed rules are put to the agent as numbered changes.
-- The reasons are shown on the screen, and for rejected updates in the report. No text from the model ever becomes part of a command.
+**How its answer is used:** it must answer every numbered change with exactly `approve` or `reject` and a reason. The update passes only if all of them are `approve`; anything else, even `yes`, does not pass. An approval cannot override the blacklist, a critical pattern or the final check, and no text from the model ever becomes part of a command.
 
 **No AI:** if you have no API key or do not want to send anything to an AI service, choose **No AI** in the menu. Only one thing changes: updates that would go to the agent are rejected instead.
-
-- Ordinary updates, the blacklist, waiting, sandbox and final check work as usual.
-- Auto mode skips the rejected updates. Manual mode shows you the changes and asks, default **no**.
-- A package needs one installed update that you reviewed yourself in manual mode as its starting point. After that, its ordinary updates pass on their own.
-- Nothing is sent to an AI service. An internet connection is still needed for the packages themselves and for the lists.
 
 **Two-day wait:** in auto mode, updates that need the agent are installed at the earliest 2 days after they were uploaded, measured with the AUR server's time. Hijacked packages are often discovered within that time.
 
