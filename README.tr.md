@@ -84,7 +84,7 @@ Bir eşleşme güncellemeyi hemen engeller. Ajana sorulmaz ve manuel mod da bunu
 |---|---|
 | Kendi kayıtların (menü) | engellemek istediğin her şey; 2026 AUR saldırılarındaki dört kütüphaneyle başlar |
 | [aur-malware-check](https://github.com/lenucksi/aur-malware-check) | bilinen zararlı AUR paketleri ve kütüphaneler |
-| [OSV](https://osv.dev) | bir güncellemenin yeni kurduğu her kütüphanenin sorgulanması (npm, bun, pip, cargo, ...) |
+| [OSV](https://osv.dev) | bir güncellemenin yeni kurduğu her kütüphanenin sorgulanması (npm, bun, pip, cargo, ...); yalnızca adı, ekosistemi ve biliniyorsa sürümü gönderilir |
 
 - **Kayıtlar kendiliğinden çıkmaz.** Bir kaynak bir adı silse bile, sen menüden aksine karar verene kadar engelli kalır.
 - Tehlikeli kalıplar da engeller, örneğin indirilen dosyanın doğrudan shell'e verilmesi, gizlenmiş kodun çalıştırılması veya `.install` betiğinde ağ erişimi.
@@ -105,7 +105,7 @@ Bir paket ajanı kandırmaya veya kötüye kullanmaya çalışabilir. Bu tür si
 
 **Cevabı nasıl kullanılır:** ajan her numaralı değişikliğe tam olarak `approve` veya `reject` ve bir nedenle cevap vermek zorundadır. Güncelleme yalnızca hepsi `approve` ise geçer; `yes` dahil başka hiçbir cevap geçmez. Onay; blacklist'i, kritik bir kalıbı veya son kontrolü aşamaz ve modelin yazdığı hiçbir metin bir komutun parçası olmaz.
 
-**No AI:** API key'in yoksa veya bir AI servisine hiçbir şey göndermek istemiyorsan menüden **No AI** seçeneğini seç. Yalnızca bir şey değişir: ajana gidecek güncellemeler bunun yerine reddedilir.
+**No AI:** API key'in yoksa veya bir AI servisine hiçbir şey göndermek istemiyorsan menüden **No AI** seçeneğini seç. Yalnızca bir şey değişir: ajana gidecek güncellemeler bunun yerine reddedilir. Hiç kontrol edilmemiş bir paketin ilk güncellemesi de buna dahildir: manuel modda bir kez kendin onayla, ondan sonra sıradan güncellemeleri geçer.
 
 **İki günlük bekleme:** auto modda ajana gitmesi gereken güncellemeler, AUR sunucusunun saatine göre yüklenmelerinin üzerinden en az 2 gün geçince kurulur. Ele geçirilen paketler çoğu zaman bu süre içinde fark edilir.
 
@@ -129,7 +129,7 @@ Yalnızca ajana giden güncellemeler ücretlidir; doğrudan yol ücretsizdir. A�
 | `claude-opus-5-6` | $4.00 | $20.00 | $0.059 |
 | `gemini-4-carbon` | $4.00 | $20.00 | $0.059 |
 
-Token sayıları, 19 paket bütünüyle kontrol edilirken `muse-ember-1.1` ile ölçüldü.
+Token sayıları, 19 paket bütünüyle kontrol edilirken `muse-ember-1.1` ile ölçüldü. Diğer modellerin maliyeti de aynı sayılarla hesaplandı.
 
 ## Zayıf nokta ve güvenilir kaynaklar
 

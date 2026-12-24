@@ -84,7 +84,7 @@ A hit blocks the update at once. The agent is not asked, and manual mode cannot 
 |---|---|
 | Your own entries (menu) | anything you want to block; starts with four libraries from the 2026 AUR attacks |
 | [aur-malware-check](https://github.com/lenucksi/aur-malware-check) | known malicious AUR packages and libraries |
-| [OSV](https://osv.dev) | lookup of every library that an update newly installs (npm, bun, pip, cargo, ...) |
+| [OSV](https://osv.dev) | lookup of every library that an update newly installs (npm, bun, pip, cargo, ...); only its name, ecosystem and, if known, version are sent |
 
 - **Entries never leave on their own.** If a source drops a name, it stays blocked until you decide otherwise in the menu.
 - Dangerous patterns block as well, for example a download piped into a shell, hidden code that is executed, or network access in an `.install` script.
@@ -105,7 +105,7 @@ A package could try to manipulate or misuse the agent, so its abilities are stri
 
 **How its answer is used:** it must answer every numbered change with exactly `approve` or `reject` and a reason. The update passes only if all of them are `approve`; anything else, even `yes`, does not pass. An approval cannot override the blacklist, a critical pattern or the final check, and no text from the model ever becomes part of a command.
 
-**No AI:** if you have no API key or do not want to send anything to an AI service, choose **No AI** in the menu. Only one thing changes: updates that would go to the agent are rejected instead.
+**No AI:** if you have no API key or do not want to send anything to an AI service, choose **No AI** in the menu. Only one thing changes: updates that would go to the agent are rejected instead. This includes the first update of a package that was never checked: approve it once yourself in manual mode, and its ordinary updates pass from then on.
 
 **Two-day wait:** in auto mode, updates that need the agent are installed at the earliest 2 days after they were uploaded, measured with the AUR server's time. Hijacked packages are often discovered within that time.
 
@@ -129,7 +129,7 @@ Only updates that go to the agent cost anything; the direct route is free. Estim
 | `claude-opus-5-6` | $4.00 | $20.00 | $0.059 |
 | `gemini-4-carbon` | $4.00 | $20.00 | $0.059 |
 
-Tokens were measured with `muse-ember-1.1` while 19 packages were checked as a whole.
+Tokens were measured with `muse-ember-1.1` while 19 packages were checked as a whole. The costs of the other models are calculated with the same numbers.
 
 ## The weak spot and trusted sources
 
