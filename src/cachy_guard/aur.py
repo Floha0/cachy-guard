@@ -353,16 +353,24 @@ def _rpc_info(batch: list[str]) -> list[dict]:
     return results
 
 
-def installed_packages(ignore: Iterable[str] = ()) -> list[AurPackage]:
-    """Every installed AUR package, grouped by pkgbase; new_version is what the AUR has now."""
+def installed_packages(ignore: Iterable[str] = (), left_out: list[str] | None = None) -> list[AurPackage]:
+    """Every installed AUR package, grouped by pkgbase; new_version is what the AUR has now.
+    The names that an ignore list keeps out are added to left_out."""
     patterns = _ignore_patterns(ignore)
     installed = _installed_foreign()
     names = sorted(name for name in installed if not _ignored(name, patterns))
+    out = set(installed) - set(names)
     grouped: dict[str, dict[str, dict]] = {}
     for start in range(0, len(names), 100):
         for item in _rpc_info(names[start : start + 100]):
-            if item["Name"] in installed and not _ignored(item["PackageBase"], patterns):
+            if item["Name"] not in installed:
+                continue
+            if _ignored(item["PackageBase"], patterns):
+                out.add(item["Name"])
+            else:
                 grouped.setdefault(item["PackageBase"], {})[item["Name"]] = item
+    if left_out is not None:
+        left_out += sorted(out)
     packages: list[AurPackage] = []
     for pkgbase, members in sorted(grouped.items()):
         # The member that is furthest behind decides whether there is an update.
@@ -399,8 +407,8 @@ def is_update(package: AurPackage) -> bool:
     return _vercmp(package.installed_version, package.new_version) < 0
 
 
-def pending_updates(ignore: Iterable[str] = ()) -> list[AurPackage]:
-    return [p for p in installed_packages(ignore) if is_update(p)]
+def pending_updates(ignore: Iterable[str] = (), left_out: list[str] | None = None) -> list[AurPackage]:
+    return [p for p in installed_packages(ignore, left_out) if is_update(p)]
 
 
 def vercmp(first: str, second: str) -> int:

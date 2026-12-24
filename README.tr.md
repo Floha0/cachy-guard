@@ -144,7 +144,7 @@ Güvendiğin geliştiriciler için menüdeki **Trusted AUR sources** bu beklemey
 
 ## Derleme sandbox'ı ve son kontrol
 
-Onaylanan paketler `makepkg` ile `bwrap` içinde derlenir. Derleme; ev klasörünü, anahtarlığını, SSH anahtarlarını ve gizli GPG anahtarlarını göremez, `sudo` kullanamaz ve derleme sırasında ağa erişemez (bir derleme ağa ihtiyaç duyarsa manuel mod izin verip vermediğini sorar). İndirme ve paketin `prepare()` adımı sırasında ağ erişimi vardır.
+Onaylanan paketler `makepkg` ile `bwrap` içinde derlenir. Derleme; ev klasörünü, anahtarlığını, SSH anahtarlarını ve gizli GPG anahtarlarını göremez, `sudo` kullanamaz ve derleme sırasında ağa erişemez (bir derleme ağa ihtiyaç duyarsa manuel mod izin verip vermediğini sorar). İndirme ve paketin `prepare()` adımı sırasında ağ erişimi vardır; bu sırada bilgisayarındaki ve yerel ağındaki servislere de ulaşılabilir.
 
 Ardından derlenen paket kurulu sürümle karşılaştırılır. Paketin kendi klasörleri dışında yeni bir dosya ya da yeni veya değişmiş bir pacman hook'u, setuid dosyası veya sistem ayarı varsa auto mod kurmaz; manuel mod sorar, varsayılan **hayır**. Programların içeriği incelenmez.
 
@@ -232,7 +232,7 @@ cachy-guard --no-backup    # /boot ve Timeshift adımını atla
 
 Çıkış kodları: `0` tamam, `1` hata, `3` güncellenmeyen veya onaylanmayan bir şey ya da raporda not var, `130` güncelleme başlamadan iptal edildi.
 
-Ayarlar `~/.config/cachy-guard/` içindedir. `config.json` içindeki `ignore` listesinde bulunan AUR paketleri, pacman'in `IgnorePkg` ayarındakilere ek olarak atlanır.
+Ayarlar `~/.config/cachy-guard/` içindedir. `config.json` içindeki `ignore` listesinde (örneğin `["zoom"]`) bulunan AUR paketleri, pacman'in `IgnorePkg` ayarındakilere ek olarak atlanır; rapor bunların adını yazar.
 
 ## API key
 

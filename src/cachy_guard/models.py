@@ -161,6 +161,7 @@ class RunRecord:
     flatpak_updated: list[VersionChange] = field(default_factory=list)
     flatpak_skipped: list[VersionChange] = field(default_factory=list)
     aur: list[AurResult] = field(default_factory=list)
+    left_out: list[str] = field(default_factory=list)      # AUR packages on an ignore list
 
 
 class GuardError(Exception):

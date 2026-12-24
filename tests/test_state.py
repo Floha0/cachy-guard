@@ -56,3 +56,12 @@ def test_news_time(tmp_path):
     assert state.news_seen() == 5
     state.record_news(9)
     assert state.news_seen() == 9
+
+
+@pytest.mark.parametrize("ignore", ['"zoom"', '{"zoom": 1}', '[1]', 'null', 'true'])
+def test_wrong_ignore_setting_stops_instead_of_being_skipped(monkeypatch, tmp_path, ignore):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    (tmp_path / "cachy-guard").mkdir()
+    (tmp_path / "cachy-guard" / "config.json").write_text(f'{{"ignore": {ignore}}}')
+    with pytest.raises(GuardError, match='must be a list of names, like'):
+        state.Settings.load()

@@ -374,7 +374,7 @@ def update(settings: state.Settings, auto: bool, no_backup: bool) -> int:
     repo = repo_updates()
     packages: list[AurPackage] = []
     try:
-        packages = aur.pending_updates(settings.ignore)
+        packages = aur.pending_updates(settings.ignore, record.left_out)
     except GuardError as exc:
         record.notes.append(f"The AUR could not be asked for updates: {exc}")
         ui.say(record.notes[-1], "yellow")
@@ -387,6 +387,8 @@ def update(settings: state.Settings, auto: bool, no_backup: bool) -> int:
     show_available("Pacman", repo)
     show_available("AUR", [VersionChange(p.pkgbase, p.installed_version, p.new_version) for p in packages])
     show_available("Flatpak", flat)
+    if record.left_out:
+        ui.say("Left out by an ignore list: " + ", ".join(record.left_out), "yellow")
     if not repo and not packages and not flat:
         ui.say("No updates found.", "yellow") if record.notes else ui.say("Everything is up to date.", "green")
         return 3 if record.notes else 0

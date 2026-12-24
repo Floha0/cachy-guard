@@ -223,7 +223,9 @@ def test_pending_updates_grouping_filtering_and_ignore_globs(monkeypatch):
     capture = []
     _install_rpc(monkeypatch, results, capture=capture)
 
-    updates = aur.pending_updates(ignore=["qux"])
+    left_out = []
+    updates = aur.pending_updates(["qux"], left_out)
+    assert "qux" in left_out and not {"foo", "foo-libs", "orphan"} & set(left_out)
 
     assert [(pkg.pkgbase, pkg.pkgnames) for pkg in updates] == [
         ("foo-base", ("foo", "foo-libs")),
@@ -254,7 +256,8 @@ def test_pending_updates_ignore_pkgbase_glob(monkeypatch):
         "foo-libs": _result("foo-libs", "foo-base", "2.0-1"),
     }
     _install_rpc(monkeypatch, results)
-    assert aur.pending_updates(ignore=["foo-*"]) == []
+    left_out = []
+    assert aur.pending_updates(["foo-*"], left_out) == [] and left_out == ["foo", "foo-libs"]
 
 
 def test_pending_updates_rpc_batching(monkeypatch):

@@ -23,7 +23,7 @@ def world(tmp_path, monkeypatch):
     w.settings = state.Settings("claude", "m", (), str(tmp_path / "reports"))
     monkeypatch.setattr(cli.menu, "connect", lambda *a, **k: object())
     monkeypatch.setattr(cli, "repo_updates", lambda: [VersionChange("linux", "1", "2")])
-    monkeypatch.setattr(cli.aur, "pending_updates", lambda ignore: [PKG])
+    monkeypatch.setattr(cli.aur, "pending_updates", lambda ignore, left_out=None: [PKG])
     monkeypatch.setattr(cli.flatpak, "available", lambda: False)
     monkeypatch.setattr(cli.boot, "sync", lambda: log.append("boot") or "copied")
     monkeypatch.setattr(cli.backup, "available", lambda: None)
@@ -225,7 +225,7 @@ def test_srcinfo_is_checked_before_dependencies_are_installed(tmp_path, monkeypa
 def test_news_is_marked_as_seen_only_after_it_was_read(world, monkeypatch):
     asked = []
     item = NewsItem("t", "", 500, "x")
-    monkeypatch.setattr(cli.aur, "pending_updates", lambda ignore: [])     # pacman only
+    monkeypatch.setattr(cli.aur, "pending_updates", lambda ignore, left_out=None: [])     # pacman only
     monkeypatch.setattr(cli.feeds, "arch_news", lambda since: asked.append(since) or [item])
     cli.update(world.settings, True, True)
     assert state.news_seen() == 500 and world.reports[0].news == [item]
@@ -239,7 +239,7 @@ def test_news_is_marked_as_seen_only_after_it_was_read(world, monkeypatch):
 
 def test_dependent_package_gets_a_second_chance(world, monkeypatch):
     first, second = AurPackage("a", ("a",), "1-1", "2-1"), AurPackage("b", ("b",), "1-1", "2-1")
-    monkeypatch.setattr(cli.aur, "pending_updates", lambda ignore: [first, second])
+    monkeypatch.setattr(cli.aur, "pending_updates", lambda ignore, left_out=None: [first, second])
     done = []
 
     def install(result, auto):
@@ -296,7 +296,7 @@ def test_unsaved_report_is_not_a_success(world, monkeypatch):
 
 def test_chain_of_dependencies(world, monkeypatch):
     packages = [AurPackage(n, (n,), "1-1", "2-1") for n in "abc"]
-    monkeypatch.setattr(cli.aur, "pending_updates", lambda ignore: packages)
+    monkeypatch.setattr(cli.aur, "pending_updates", lambda ignore, left_out=None: packages)
     installed = []
 
     def install(result, auto):
@@ -356,3 +356,9 @@ def test_first_check_shows_the_complete_files():
     snap = replace(SNAP, files={"PKGBUILD": "everything"}, diff="only the version", base_approved=False)
     assert "everything" in cli.details(AurResult(PKG, snap))
     assert cli.details(AurResult(PKG, replace(snap, base_approved=True))) == "only the version"
+
+
+def test_packages_on_an_ignore_list_are_named(world, monkeypatch, capsys):
+    monkeypatch.setattr(cli.aur, "pending_updates", lambda ignore, left_out: left_out.append("zoom") or [PKG])
+    assert cli.update(world.settings, True, True) == 0
+    assert "- Left out by an ignore list: zoom" in cli.report.render(world.reports[0])

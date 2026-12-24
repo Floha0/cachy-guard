@@ -144,7 +144,7 @@ For developers you trust, **Trusted AUR sources** in the menu removes this wait:
 
 ## Build sandbox and final check
 
-Approved packages are built with `makepkg` inside `bwrap`. The build cannot see your home folder, keyring, SSH keys or private GPG keys, cannot use `sudo`, and has no network while compiling (if a build needs it, manual mode asks whether to allow it). Downloading and the package's `prepare()` step do have network access.
+Approved packages are built with `makepkg` inside `bwrap`. The build cannot see your home folder, keyring, SSH keys or private GPG keys, cannot use `sudo`, and has no network while compiling (if a build needs it, manual mode asks whether to allow it). Downloading and the package's `prepare()` step do have network access, and can then also reach services on your computer and local network.
 
 The finished package is then compared with the installed version. A new file outside the package's own folders, or a new or changed pacman hook, setuid file or system setting, is not installed in auto mode; manual mode asks, default **no**. The contents of programs are not examined.
 
@@ -232,7 +232,7 @@ Start with the baseline check, then a manual run, and use auto mode after that.
 
 Exit codes: `0` done, `1` error, `3` something was not updated or approved, or the report contains notes, `130` cancelled before updating.
 
-Settings are in `~/.config/cachy-guard/`. AUR packages in the `ignore` list of `config.json` are left out, in addition to pacman's `IgnorePkg`.
+Settings are in `~/.config/cachy-guard/`. AUR packages in the `ignore` list of `config.json` (for example `["zoom"]`) are left out, in addition to pacman's `IgnorePkg`; the report names them.
 
 ## API key
 

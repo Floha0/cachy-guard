@@ -72,10 +72,12 @@ class Settings:
     def load(cls) -> Settings:
         data = _read(config_dir() / "config.json")
         ignore = data.get("ignore", [])
+        if not isinstance(ignore, list) or not all(isinstance(n, str) for n in ignore):
+            raise GuardError(f'"ignore" in {config_dir() / "config.json"} must be a list of names, like ["zoom"]')
         return cls(
             provider=str(data.get("provider", "")),
             model=str(data.get("model", "")),
-            ignore=tuple(str(n) for n in ignore) if isinstance(ignore, list) else (),
+            ignore=tuple(ignore),
             report_dir=str(data.get("report_dir", "")),
         )
 
