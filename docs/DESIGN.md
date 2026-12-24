@@ -31,6 +31,11 @@ What the program does and why is described in the [README](../README.md). This f
 | Ctrl+C waits for a running root command, then ends the run | It cannot be stopped from here, and pacman must finish cleanly. |
 | Exact names in the blacklist | Partial names such as "atomic" would block harmless packages. |
 | Waiting time uses the AUR server's time (without one, the start of the run) | Dates inside a git commit can be forged. |
+| The wait ends only when the AUR server's clock and the local one both say so | The clock of this computer may be ahead. |
+| A variable counts as a version only if its value looks like one, does not go down and is not used as a host | The author chooses the name: `_server` ends like a version variable and could hold a new download host. |
+| The model sees every text file the build may use, changed or not | A harmless looking line can start a file that was there before. |
+| AUR updates need a malware list that was downloaded at least once | Otherwise a missing list looks like "nothing found". |
+| A built package is installed only with the fingerprint taken before its inspection | What was checked is what gets installed. |
 | Without AI, the agent route is rejected, not opened | Leaving out the reviewer must not make anything easier to install. |
 | One change, one number, one exact answer | A summary answer could hide a change the model did not look at. |
 | `/boot` is copied before the snapshot | The snapshot then contains the matching `/boot`. |
@@ -51,6 +56,7 @@ To the agent, if at least one change is not in the list above. In particular:
 
 - a checksum that changed although the version did not, or a file with the same address but new content
 - a checksum set to `SKIP`, a lower version, an `epoch`
+- a value that is only named like a version: new words in it, a lower number, a single digit outside `pkgver` and `pkgrel`, or use as a host name
 - a value or address that may name another commit: code forges also serve commits of forks under the address of the original project
 - a new download address, or a new maintainer (also when an orphaned package was adopted)
 - new dependencies that can download code themselves (`npm`, `bun`, `python-pip`, `curl`, `cargo`, ...), even from the official repositories, unless they are on your whitelist

@@ -1026,16 +1026,23 @@ def test_installs_go_through_the_root_allowlist(monkeypatch, tmp_path):
     monkeypatch.setattr("cachy_guard.privileged.run", run)
     install_dependencies(["foo>=1.0", "bar"], True)
     install_dependencies([], True)
-    install([tmp_path / "a.pkg.tar.zst"], False)
+    archive = tmp_path / "a.pkg.tar.zst"
+    archive.write_bytes(b"checked")
+    inspected = bmod.fingerprints([archive])
+    install(inspected, False)
+    archive.write_bytes(b"swapped")
+    with pytest.raises(GuardError, match="changed after it was checked"):
+        install(inspected, False)
+    archive.write_bytes(b"checked")
     assert calls == [
         ["pacman", "-S", "--needed", "--asdeps", "--noconfirm", "--", "foo>=1.0", "bar"],
         ["pacman", "-U", "--", str(tmp_path / "a.pkg.tar.zst")],
     ]
     code = 1
     with pytest.raises(GuardError, match="^pacman failed"):
-        install([tmp_path / "a.pkg.tar.zst"], True)
+        install(inspected, True)
     with pytest.raises(GuardError, match="no package"):
-        install([], True)
+        install({}, True)
 
 
 @pytest.mark.skipif(not (shutil.which("bwrap") and shutil.which("fakeroot") and Path("/etc/makepkg.conf").exists()),

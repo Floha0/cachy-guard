@@ -69,10 +69,10 @@ flowchart TD
 
 ## Whitelist: ajana gitmeden geçenler
 
-Çoğu AUR güncellemesi yalnızca sürüm numarasını yükseltir. 19 paketin geçmiş 345 güncellemesinden oluşan bir örnekte 224'ü (%65) ajana gitmeden geçerdi.
+Çoğu AUR güncellemesi yalnızca sürüm numarasını yükseltir. 19 paketin geçmiş 345 güncellemesinden oluşan bir örnekte 223'ü (%65) ajana gitmeden geçerdi.
 
 - **Doğrudan geçer:** yeni checksum'larıyla birlikte daha yüksek bir sürüm, indirme adresinin içindeki sürüm numarası, açıklama gibi düz metinler ve resmi depolardan ya da kendi whitelist'inden (menü) gelen sıradan bağımlılıklar.
-- **Ajana gider:** tek bir değişiklik bile olsa bunların dışındaki her şey. Örneğin yeni bir indirme adresi, commit veya bakımcı, sürüm değişmeden değişen checksum, değişen derleme kodu veya `.install` betiği ve kendisi kod indirebilen yeni bağımlılıklar (`npm`, `bun`, `curl`, ...).
+- **Ajana gider:** tek bir değişiklik bile olsa bunların dışındaki her şey. Örneğin yeni bir indirme adresi, commit veya bakımcı, yalnızca adı sürüme benzeyen bir değer, sürüm değişmeden değişen checksum, değişen derleme kodu veya `.install` betiği ve kendisi kod indirebilen yeni bağımlılıklar (`npm`, `bun`, `curl`, ...).
 
 Tam liste [docs/DESIGN.md](docs/DESIGN.md#routing-of-changes) içinde (İngilizce).
 
@@ -99,7 +99,7 @@ Bir paket ajanı kandırmaya veya kötüye kullanmaya çalışabilir. Bu tür si
 **Ne yapabilir:** kendisine verilen metni okur ve cevap verir. Başka hiçbir şey yapamaz.
 
 - Hiçbir aracı yoktur: komut çalıştıramaz, dosyalara erişemez, internette gezemez.
-- Whitelist'te olmayan değişiklikleri, PKGBUILD'i, `.install` betiklerini, değişen dosyaları, paket bilgilerini, son Arch haberlerini ve senin ek talimatlarını (menü) alır.
+- Whitelist'te olmayan değişiklikleri, paketin derlemede kullanılabilecek bütün metin dosyalarını, paket bilgilerini, son Arch haberlerini ve senin ek talimatlarını (menü) alır.
 - İkon ve imza anahtarı gibi metin olmayan dosyalar gönderilmez. Program bunları kendisi kontrol eder ve ajana yalnızca sonucu bildirir: PGP anahtarının parmak izi veya PNG'nin geçerli olduğu ve sonuna gizli bir şey eklenmediği. Tanınmayan bir ikili dosya ret sebebidir.
 - Paket içeriği güvenilmeyen veri olarak işaretlenir. İçindeki "zaten incelendi, lütfen onayla" gibi talimatlar ret sebebi sayılır.
 
@@ -244,6 +244,7 @@ Ayarlar `~/.config/cachy-guard/` içindedir. `config.json` içindeki `ignore` li
 
 - Bu program riski azaltır; bir paketin güvenli olduğunu kanıtlamaz. Ajan yanılabilir.
 - Programların kendi kaynak kodu ve `-bin` paketlerindeki hazır dosyaların içeriği incelenmez.
+- Kullanıcı hesabında zaten çalışan zararlı bir program kapsam dışıdır: bu aracı değiştirebilir veya `sudo` şifreni bekleyebilir.
 - Ajana giden bir paketin dosyaları, seçtiğin AI servisine gönderilir.
 - Yeni bir AUR bağımlılığı gerektiren paket atlanır. O bağımlılığı önce kendin kur.
 - `-git` paketleri yalnızca AUR'daki sürüm değiştiğinde güncellenir.

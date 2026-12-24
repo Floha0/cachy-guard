@@ -32,7 +32,8 @@ def env(tmp_path, monkeypatch):
     for v in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):
         monkeypatch.setenv(v, str(tmp_path / v))
     monkeypatch.setattr(pipeline, "is_official", {"curl", "glibc", "npm"}.__contains__)
-    vercmp = lambda a, b: ([int(x) for x in a.split(".")] > [int(x) for x in b.split(".")]) * 2 - 1
+    parts = lambda v: [int(x) if x.isdigit() else -1 for x in v.split(".")]
+    vercmp = lambda a, b: (parts(a) > parts(b)) - (parts(a) < parts(b))
     monkeypatch.setattr(aur, "vercmp", vercmp)
 
     def go(new=None, info=None, *, files=None, base=None, wait=False, age=30 * DAY, maintainer="alice",
@@ -202,3 +203,12 @@ def test_model_sees_a_file_that_the_build_starts_to_use(env):
     result, model = env(pkgbuild("1.1.0", sums=f"'{B}'", extra="build() {\n  python3 helper.py\n}\n"), files=helper, base=helper)
     assert result.route == "agent" and "print('old content')" in model.prompts[0]
     assert "legal text" not in model.prompts[0] and 'not shown: "LICENSE"' in model.prompts[0]
+
+
+def test_new_download_location_ends_the_trust_even_if_the_agent_accepts_it(env):
+    extra = lambda host: f"_server={host}\n"
+    assert env(trust=True)[0].route == "direct" and state.Trust().holds("demo", "alice", pipeline.changes.source_identities(srcinfo()))
+    result, _ = env(pkgbuild("1.1.0", sums=f"'{B}'", extra=extra("dl1.example.net")), trust=True,
+                    base={"PKGBUILD": pkgbuild(extra=extra("dl1.example.org"))})
+    assert (result.route, result.status, result.detail) == ("agent", Status.PENDING, "")
+    assert not state.Trust().holds("demo", "alice", pipeline.changes.source_identities(srcinfo()))

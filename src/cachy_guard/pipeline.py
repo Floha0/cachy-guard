@@ -95,7 +95,8 @@ def _evaluate(result: AurResult, ctx: Context, installed: bool) -> None:
 
     trusted = ctx.trust.holds(
         package.pkgbase, package.maintainer, changes.source_identities(snapshot.files[".SRCINFO"]))
-    if not trusted and not installed:
+    if not installed and (not trusted or any(c.kind == "source" for c in open_changes)):
+        trusted = False
         ctx.trust.remove(package.pkgbase)   # another maintainer or download location: the mark is gone for good
     if open_changes and ctx.unavailable:
         raise GuardError(f"needs the agent, and the AI service is not available: {ctx.unavailable}")

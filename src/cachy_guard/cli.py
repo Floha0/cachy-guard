@@ -228,7 +228,8 @@ def details(result: AurResult) -> str:
     snap = result.snapshot
     if snap is None:
         return ""
-    return snap.diff or "\n".join(f"===== {name} =====\n{text}" for name, text in sorted(snap.files.items()))
+    # Without an approval nothing was ever checked, so a short difference would only calm the user.
+    return (snap.diff if snap.base_approved else "") or "\n".join(f"===== {name} =====\n{text}" for name, text in sorted(snap.files.items()))
 
 
 def wants_install(result: AurResult, auto: bool) -> bool:
@@ -293,6 +294,7 @@ def _attempt(result: AurResult, auto: bool, offline: bool) -> None:
         paths = build.select_installed(paths, package)
         if not paths:
             raise GuardError("the build made no matching package")
+        inspected = build.fingerprints(paths)
         found = [f for f in build.inspect(paths, package, snapshot) if f.severity >= Severity.MEDIUM]
         if found:
             result.findings = found
@@ -308,7 +310,7 @@ def _attempt(result: AurResult, auto: bool, offline: bool) -> None:
         result.built_version = build.read_pkginfo(paths[0])["pkgver"][0]
         while True:
             try:
-                build.install(paths, noconfirm=auto)
+                build.install(inspected, noconfirm=auto)
                 break
             except GuardError as exc:   # the finished build would be lost
                 if auto or not ui.confirm(f"{exc}. Try to install it again?", False):

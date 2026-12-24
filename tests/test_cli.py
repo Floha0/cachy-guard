@@ -1,6 +1,7 @@
 """The order of an update run and what reaches the report."""
 
 import contextlib
+from dataclasses import replace
 
 import pytest
 
@@ -100,6 +101,7 @@ def test_report_is_written_after_a_crash(world, monkeypatch):
 
 
 def test_critical_content_in_the_built_package_cannot_be_accepted(world, monkeypatch, tmp_path):
+    (tmp_path / "x").write_bytes(b"")
     monkeypatch.setattr(cli.build, "build", lambda *a, **k: [tmp_path / "x"])
     monkeypatch.setattr(cli.build, "select_installed", lambda paths, p: paths)
     monkeypatch.setattr(cli.build, "install", lambda *a, **k: world.log.append("install"))
@@ -340,6 +342,7 @@ def test_ctrl_c_during_the_last_step_does_not_lose_what_was_installed(world, mon
 
 @pytest.mark.parametrize("now", [{}, {"demo": "9-9"}])
 def test_package_removed_or_changed_during_the_run_is_not_installed(world, monkeypatch, tmp_path, now):
+    (tmp_path / "x").write_bytes(b"")
     monkeypatch.setattr(cli.build, "build", lambda *a, **k: [tmp_path / "x"])
     monkeypatch.setattr(cli.build, "select_installed", lambda paths, p: paths)
     monkeypatch.setattr(cli.build, "inspect", lambda *a: [])
@@ -347,3 +350,9 @@ def test_package_removed_or_changed_during_the_run_is_not_installed(world, monke
     monkeypatch.setattr(cli, "installed_versions", lambda: now)
     with pytest.raises(GuardError, match="meantime"):
         cli._attempt(AurResult(PKG, SNAP, Status.PENDING), True, True)
+
+
+def test_first_check_shows_the_complete_files():
+    snap = replace(SNAP, files={"PKGBUILD": "everything"}, diff="only the version", base_approved=False)
+    assert "everything" in cli.details(AurResult(PKG, snap))
+    assert cli.details(AurResult(PKG, replace(snap, base_approved=True))) == "only the version"

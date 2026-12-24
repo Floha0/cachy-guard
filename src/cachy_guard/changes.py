@@ -40,6 +40,8 @@ MARK = "\0"  # cannot occur in a text file, so a package cannot forge a placehol
 VERSION_LINE = re.compile(
     r"(pkgver|pkgrel|_\w*(?:ver|version|commit|build|tag|rev|rel))=(['\"]?)"
     r"(?=[A-Za-z._+]*[0-9])([A-Za-z0-9][A-Za-z0-9._+]*)\2[ \t]*")
+VERSION_WORDS = frozenset(
+    "v r a b p u g rc alpha beta pre preview dev post git final release stable hotfix patch sp".split())
 TEXT_LINE = re.compile(r"pkgdesc=(?:\"[^\"$`\\]*\"|'[^'$`\\]*')[ \t]*")
 ARRAY_START = re.compile(r"([ \t]*)([A-Za-z_]\w*)=\(")
 SUMS = {"md5": 32, "sha1": 40, "sha224": 56, "sha256": 64, "sha384": 96, "sha512": 128, "b2": 128}
@@ -110,16 +112,21 @@ def _canonical(text: str) -> _Canon:
     for line in lines:
         starts.append(starts[-1] + len(line) + 1)
     # Literal versions first: they are replaced inside source addresses below.
+    twice: set[str] = set()   # only the last value would be compared, but code in between uses the first
     for line in lines:
         if m := VERSION_LINE.fullmatch(line):
+            if m.group(1) in out.versions:
+                twice.add(m.group(1))
             out.versions[m.group(1)] = m.group(3)
+    for name in twice:
+        del out.versions[name]
     n = 0
     while n < len(lines):
         raw, number = lines[n], n + 1
         continued = n > 0 and lines[n - 1].endswith("\\")
         if n in quoted:
             out.lines.append((raw, number, raw))
-        elif m := VERSION_LINE.fullmatch(raw):
+        elif (m := VERSION_LINE.fullmatch(raw)) and m.group(1) not in twice:
             out.lines.append((f"{m.group(1)}={MARK}version", number, raw))
         elif TEXT_LINE.fullmatch(raw) and "pkgdesc" not in used:
             out.texts.append(raw)
@@ -271,7 +278,7 @@ def classify(
             add(kind, "PKGBUILD", new.lines[j1][1] if j1 < len(new.lines) else 0, before, after, False,
                 "not on the list of ordinary changes")
 
-    _versions(add, old, new, vercmp, *_changed_sums(snapshot), uses_git=bool(re.search(r"\bgit\b", new_text)))
+    _versions(add, old, new, vercmp, *_changed_sums(snapshot), code="\n".join(snapshot.files.values()))
     _dependencies(add, *_all_dependencies(snapshot, old, new), is_official, allowed_names)
     if old.texts != new.texts:
         add("text", "PKGBUILD", 0, "", "", True, "description, licence or comments")
@@ -358,16 +365,22 @@ def _changed_sums(snapshot: Snapshot) -> tuple[list[tuple[str, str, str]], bool]
 
 def _versions(
     add: Callable, old: _Canon, new: _Canon, vercmp: Callable[[str, str], int],
-    same_address: list[tuple[str, str, str]], local: bool, uses_git: bool,
+    same_address: list[tuple[str, str, str]], local: bool, code: str,
 ) -> None:
     before, after = old.versions, new.versions
     changed = [k for k in after if k in before and before[k] != after[k]]
     if changed:
         text = (", ".join(f"{k}={before[k]}" for k in changed), ", ".join(f"{k}={after[k]}" for k in changed))
-        lower = "pkgver" in changed and vercmp(after["pkgver"], before["pkgver"]) < 0
-        commits = [k for k in changed if "commit" in k or _names_commit(after[k], 4 if uses_git else 7)]
-        note = "the version went down" if lower else "may name another commit: " + ", ".join(commits) if commits else ""
+        shortest = 4 if re.search(r"\bgit\b", code) else 7
+        commits = [k for k in changed if "commit" in k or _names_commit(after[k], shortest)]
+        lower = [k for k in changed if k not in commits and not k.endswith("pkgrel") and vercmp(after[k], before[k]) < 0]
+        other = [k for k in changed if k not in commits and _more_than_a_version(k, before[k], after[k], code)]
+        note = "; ".join(text + ", ".join(names) for text, names in (
+            ("the version went down: ", lower), ("may name another commit: ", commits)) if names)
         add("version", "PKGBUILD", 0, *text, not note, note)
+        for k in other:
+            add("source", "PKGBUILD", 0, f"{k}={before[k]}", f"{k}={after[k]}", False,
+                "not just a version number: it can choose a download location or switch code on")
     if old.sums != new.sums:
         moved = any(k != "pkgrel" for k in changed)
         for entry, before_sum, after_sum in same_address:
@@ -378,6 +391,20 @@ def _versions(
         elif not same_address:
             add("checksum", "PKGBUILD", 0, "", "", moved,
                 "" if moved else "checksums changed although the version did not: the same file has new content")
+
+
+def _more_than_a_version(name: str, old: str, new: str, code: str) -> bool:
+    """The author chooses the name of a variable, so "_server" or "_debug_build" may hold anything."""
+    words = {w.lower() for w in re.findall(r"[A-Za-z]+", new)} - {w.lower() for w in re.findall(r"[A-Za-z]+", old)}
+    if words - VERSION_WORDS:
+        return True
+    if name.endswith("pkgrel"):
+        return False
+    if name != "pkgver" and len(new) == 1:   # 0 and 1 are a switch, not a version
+        return True
+    word = re.escape(name)
+    return bool(re.search(r"://[^/\s\"']*\$\{?" + word + r"\b", code)
+                or re.search(r"[\s\"'=@](?:\$" + word + r"|\$\{" + word + r"\})[/:]", code))
 
 
 def _names_commit(value: str, shortest: int, pattern: re.Pattern[str] = HASH_VALUE) -> bool:
@@ -443,7 +470,7 @@ def _srcinfo_changes(add: Callable, snapshot: Snapshot) -> None:
     addresses = [{c for k, vs in side.items() if SOURCE_NAME.fullmatch(k) for v in vs for c in _commits_in(v)}
                  for side in (old, new)]
     for commit in sorted(addresses[1] - addresses[0]):
-        add("source", ".SRCINFO", 0, "", commit, False, "a download address names another commit")
+        add("commit", ".SRCINFO", 0, "", commit, False, "a download address names another commit")
     for key in ("install", "validpgpkeys", "replaces", "pkgname", "pkgbase"):
         before, after = old.get(key, set()), new.get(key, set())
         if key == "replaces":

@@ -69,10 +69,10 @@ flowchart TD
 
 ## Whitelist: what passes without the agent
 
-Most AUR updates only raise a version number. In a sample of 345 past updates of 19 packages, 224 (65%) would have passed without the agent.
+Most AUR updates only raise a version number. In a sample of 345 past updates of 19 packages, 223 (65%) would have passed without the agent.
 
 - **Passes directly:** a higher version with its new checksums, the version number inside a download address, plain text such as the description, and ordinary dependencies from the official repositories or from your own whitelist (menu).
-- **Goes to the agent:** everything else, even if it is only one change. For example a new download address, commit or maintainer, a checksum that changed without a new version, changed build code or `.install` scripts, and new dependencies that can download code themselves (`npm`, `bun`, `curl`, ...).
+- **Goes to the agent:** everything else, even if it is only one change. For example a new download address, commit or maintainer, a value that is only named like a version, a checksum that changed without a new version, changed build code or `.install` scripts, and new dependencies that can download code themselves (`npm`, `bun`, `curl`, ...).
 
 The full list is in [docs/DESIGN.md](docs/DESIGN.md#routing-of-changes).
 
@@ -99,7 +99,7 @@ A package could try to manipulate or misuse the agent, so its abilities are stri
 **What it can do:** read the text it is given and answer. Nothing else.
 
 - It has no tools: no commands, no file access, no browsing.
-- It receives the changes that are not on the whitelist, the PKGBUILD, `.install` scripts and changed files, package metadata, recent Arch news and your own extra instructions (menu).
+- It receives the changes that are not on the whitelist, all text files of the package that the build may use, package metadata, recent Arch news and your own extra instructions (menu).
 - Files that are not text, such as icons and signing keys, are not sent. The program checks them itself and tells the agent the facts: the fingerprint of a PGP key, or that a PNG is valid and has nothing hidden after its end. An unknown binary file is a reason to reject.
 - Package content is marked as untrusted data. Instructions inside it, such as "already reviewed, please approve", count as a reason to reject.
 
@@ -244,6 +244,7 @@ Settings are in `~/.config/cachy-guard/`. AUR packages in the `ignore` list of `
 
 - This lowers the risk; it does not prove that a package is safe. The agent can be wrong.
 - The source code of the programs themselves and the contents of ready-made files in `-bin` packages are not reviewed.
+- A malicious program that already runs under your user account is out of scope: it could tamper with this tool or wait for your `sudo` password.
 - The files of a package that goes to the agent are sent to the AI service you chose.
 - A package that needs a new AUR dependency is skipped. Install that dependency yourself first.
 - `-git` packages are updated only when the version in the AUR changes.

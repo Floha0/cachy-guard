@@ -898,10 +898,21 @@ def install_dependencies(deps: Iterable[str], noconfirm: bool) -> None:
         _as_root(privileged.pacman_dependencies(ordered, noconfirm))
 
 
-def install(paths: Iterable[Path | str], noconfirm: bool) -> None:
-    archives = [Path(path) for path in paths]
+def fingerprints(paths: Iterable[Path | str]) -> dict[Path, str]:
+    found: dict[Path, str] = {}
+    for path in map(Path, paths):
+        with path.open("rb") as handle:
+            found[path] = hashlib.file_digest(handle, "sha256").hexdigest()
+    return found
+
+
+def install(inspected: dict[Path, str], noconfirm: bool) -> None:
+    """Install archives, but only while they are still the files whose fingerprints were taken before the inspection."""
+    archives = list(inspected)
     if not archives:
         raise GuardError("no package archives to install")
+    if fingerprints(archives) != inspected:
+        raise GuardError("the built package was changed after it was checked")
     _as_root(privileged.pacman_install(archives, noconfirm))
 
 

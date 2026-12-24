@@ -46,7 +46,8 @@ def run(new, new_info=None, old=None, files=None, base=None, approved=True, **kw
     snap = Snapshot("demo", "n" * 40, new_files, base_commit="o" * 40, base_approved=approved,
                     base_files=old_files, entries=ids(new_files), base_entries=ids(old_files))
     official = {"glibc", "curl", "gtk3", "npm", "bun"}
-    vercmp = lambda a, b: ([int(x) for x in a.split(".")] > [int(x) for x in b.split(".")]) * 2 - 1
+    parts = lambda v: [int(x) if x.isdigit() else -1 for x in v.split(".")]
+    vercmp = lambda a, b: (parts(a) > parts(b)) - (parts(a) < parts(b))
     return changes.classify(snap, PKG, is_official=official.__contains__, vercmp=vercmp, **kw)
 
 
