@@ -154,7 +154,7 @@ The program itself can run only a fixed list of commands as root.
 
 Runs after the mode was chosen, only if there are updates, and before the first package is touched.
 
-1. **`/boot` copy:** Timeshift in BTRFS mode does not include a separate `/boot` partition. The program therefore keeps one copy in `/var/lib/cachy-guard/boot` and rewrites only changed files. This does not depend on the Timeshift comparison.
+1. **`/boot` copy:** Timeshift in BTRFS mode does not save a separate `/boot` partition, so the program saves it itself on the same principle (kernel and modules must match): it compares `/boot` with the last copy in `/var/lib/cachy-guard/boot` and updates the copy only if something changed. This does not depend on the Timeshift comparison.
 2. **Timeshift snapshot:** created if the system differs from the newest snapshot (manual mode asks first). Because the copy is refreshed before it, every new snapshot contains its matching `/boot`.
 
 Snapshots are never deleted automatically. `--no-backup` skips both steps.

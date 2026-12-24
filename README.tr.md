@@ -154,7 +154,7 @@ Programın kendisi de root olarak yalnızca sabit bir listedeki komutları çal�
 
 Mod seçildikten sonra, yalnızca güncelleme varsa ve ilk pakete dokunulmadan önce çalışır.
 
-1. **`/boot` kopyası:** Timeshift'in BTRFS modu ayrı bir `/boot` bölümünü yedeğe almaz. Bu yüzden program `/var/lib/cachy-guard/boot` içinde tek bir kopya tutar ve yalnızca değişen dosyaları yazar. Timeshift karşılaştırmasına bağlı değildir.
+1. **`/boot` kopyası:** Timeshift'in BTRFS modu ayrı bir `/boot` bölümünü kaydetmez. Bu yüzden program onu aynı prensiple kendisi kaydeder (kernel ve modüller uyuşmalı): `/boot`'u `/var/lib/cachy-guard/boot` içindeki son kopyayla karşılaştırır ve yalnızca fark varsa kopyayı günceller. Timeshift karşılaştırmasına bağlı değildir.
 2. **Timeshift yedeği:** sistem en yeni yedekten farklıysa alınır (manuel mod önce sorar). Kopya bundan önce yenilendiği için her yeni yedek kendisine ait `/boot`'u içerir.
 
 Yedekler hiçbir zaman kendiliğinden silinmez. `--no-backup` iki adımı da atlar.
