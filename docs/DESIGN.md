@@ -20,6 +20,15 @@ What the program does and why is described in the [README](../README.md). This f
 | Unknown changes go to the agent; known harmless ones are listed | A list of dangerous changes would always be incomplete. |
 | Known harmless parts of a PKGBUILD become placeholders, dependencies are compared by name, and the rest must be identical | Any trick outside those exact forms shows up as a difference. The placeholder character cannot occur in a text file, so it cannot be forged. |
 | Checksums are paired with their source entries | A new version must not hide new content behind an unchanged address. |
+| One strict parser for `.SRCINFO` (`aur.srcinfo_fields`) | Two parsers that read the same file differently leave a gap between two checks. |
+| Text is read the way bash reads it: only space and tab are blanks | Python also strips other Unicode blanks. A line can then look like a comment and still be executed. |
+| Upload time, version and maintainer are asked again after the fetch | A push in between would be judged by the old date. |
+| `.SRCINFO` is compared with the PKGBUILD before dependencies are installed | Otherwise a dependency that only `.SRCINFO` names would be installed as root first. |
+| The built package is read through `bsdtar` | It is the library that pacman uses, so both see the same archive. |
+| A new file is ordinary only in a harmless place or where the package already has its own folder | A list of dangerous places is never complete. |
+| Description and license texts are ordinary only if the PKGBUILD does not use them in code | Otherwise their text could reach a command. |
+| `sudo` is authorised once and kept valid | A build can take longer than the password is valid, and in auto mode nobody answers. |
+| Ctrl+C waits for a running root command, then ends the run | It cannot be stopped from here, and pacman must finish cleanly. |
 | Exact names in the blacklist | Partial names such as "atomic" would block harmless packages. |
 | Waiting time uses the AUR server's time (without one, the start of the run) | Dates inside a git commit can be forged. |
 | Without AI, the agent route is rejected, not opened | Leaving out the reviewer must not make anything easier to install. |
@@ -30,7 +39,7 @@ What the program does and why is described in the [README](../README.md). This f
 
 Direct, without the agent:
 
-- a higher `pkgver` or a new `pkgrel`
+- a higher `pkgver` or a new `pkgrel`, as long as the value cannot name a commit
 - checksums that change together with `pkgver`
 - the version number inside a download address
 - plain text in the description, licence and comments (nothing that a shell could execute)
@@ -42,6 +51,7 @@ To the agent, if at least one change is not in the list above. In particular:
 
 - a checksum that changed although the version did not, or a file with the same address but new content
 - a checksum set to `SKIP`, a lower version, an `epoch`
+- a value or address that may name another commit: code forges also serve commits of forks under the address of the original project
 - a new download address, or a new maintainer (also when an orphaned package was adopted)
 - new dependencies that can download code themselves (`npm`, `bun`, `python-pip`, `curl`, `cargo`, ...), even from the official repositories, unless they are on your whitelist
 - any change in the build code, a patch or an `.install` script
@@ -50,7 +60,7 @@ To the agent, if at least one change is not in the list above. In particular:
 
 ## Private AI services
 
-A file `src/cachy_guard/providers/local_<name>.py` adds an AI service of your own. Git ignores these files. The file defines `INFO`, a `ProviderInfo` whose `factory` returns an object with `complete()` and `check()`; see `providers/__init__.py`.
+A file `src/cachy_guard/providers/local_<name>.py` adds an AI service of your own. Git ignores these files. The file defines `INFO`, a `ProviderInfo` whose `factory` returns an object with the attribute `model` and the methods `complete()` and `check()`; see `providers/__init__.py`.
 
 ## Modules
 
@@ -69,6 +79,7 @@ A file `src/cachy_guard/providers/local_<name>.py` adds an AI service of your ow
 | `build.py` | sandboxed build, inspection of the result, installation |
 | `privileged.py` | allowlist for root commands |
 | `backup.py`, `boot.py` | Timeshift comparison and snapshot, `/boot` copy |
+| `tools/timeshift_diff.py` | shows by hand what differs from the newest snapshot |
 | `flatpak.py`, `report.py` | Flatpak updates, Markdown report |
 | `state.py`, `secrets.py` | settings, approvals, trust, last run, agent notes; keyring |
 | `models.py` | shared types |

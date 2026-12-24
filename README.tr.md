@@ -18,7 +18,7 @@ Kapsamı siber risktir (zararlı yazılım, ele geçirilmiş paketler, zararlı 
 - [Derleme sandbox'ı ve son kontrol](#derleme-sandboxı-ve-son-kontrol)
 - [Yedek: Timeshift ve /boot](#yedek-timeshift-ve-boot)
 - [Rapor](#rapor)
-- [Kurulum](#kurulum) · [Kullanım](#kullanım) · [API key](#api-key) · [Sınırlar](#sınırlar) · [Lisans](#lisans)
+- [Kurulum](#kurulum) · [Kullanım](#kullanım) · [API key](#api-key) · [Sınırlar](#sınırlar) · [Güvenlik](#güvenlik) · [Lisans](#lisans)
 
 ## Bir çalıştırmanın akışı
 
@@ -33,7 +33,7 @@ Program, ayarların bulunduğu bir menü açar (↑↓ ve Enter). **Continue** m
 
 | | Auto | Manual |
 |---|---|---|
-| Sorular | AI servisi ve key'i ayarlandıktan sonra yok | her aşamadan önce (`/boot` kopyası hariç) ve kurulabilecek her AUR paketi için |
+| Sorular | baştaki `sudo` şifresi ve anahtarlığın açılması dışında yok | her aşamadan önce (`/boot` kopyası hariç) ve kurulabilecek her AUR paketi için |
 | Ajanın reddettiği (veya **No AI** ile incelenmeyen) ya da derlenen paketinde beklenmeyen içerik çıkan | atlanır ve raporlanır | sana gösterilir, varsayılan cevap **hayır** |
 | Blacklist'e giren, kritik bulgusu olan veya kontrolü tamamlanamayan | asla kurulmaz | asla kurulmaz, sorulmaz |
 | 2 günden yeni güncellemeler | bekler ([aşağıya](#zayıf-nokta-ve-güvenilir-kaynaklar) bak) | beklemez |
@@ -41,7 +41,7 @@ Program, ayarların bulunduğu bir menü açar (↑↓ ve Enter). **Continue** m
 
 ## Bir AUR güncellemesine nasıl karar verilir
 
-Yeni commit, kontrolden geçen son commit ile karşılaştırılır. Her fark, numaralı bir değişiklik olur.
+Yeni commit, kontrolden geçen veya senin onayladığın son commit ile karşılaştırılır. Her fark, numaralı bir değişiklik olur.
 
 ```mermaid
 flowchart TD
@@ -62,17 +62,17 @@ flowchart TD
     H -- hayır --> I[Kurulur]
 ```
 
-- Commit sabitlenir, yani ne kontrol edildiyse tam olarak o derlenir.
+- Commit sabitlenir, yani ne kontrol edildiyse tam olarak o derlenir. Yüklenme zamanı ve bakımcı bundan sonra okunur.
 - PKGBUILD metin olarak okunur. Kontrol sırasında paketten hiçbir şey çalıştırılmaz.
 - Kontrol tamamlanamazsa sonuç "hayır"dır: pakete, OSV'ye veya ajana ulaşılamazsa ya da bir cevap okunamazsa güncelleme kurulmaz.
 - Daha önce hiç kontrolden geçmemiş bir paket bütünüyle ajana gider. Menüdeki **Check installed AUR packages once**, henüz onaylı commit'i olmayan bütün kurulu paketler için bunu yapar ve başlangıç noktasını oluşturur.
 
 ## Whitelist: ajana gitmeden geçenler
 
-Çoğu AUR güncellemesi yalnızca sürüm numarasını yükseltir. 19 paketin geçmiş 345 güncellemesinden oluşan bir örnekte 250'si (%72) ajana gitmeden geçerdi.
+Çoğu AUR güncellemesi yalnızca sürüm numarasını yükseltir. 19 paketin geçmiş 345 güncellemesinden oluşan bir örnekte 224'ü (%65) ajana gitmeden geçerdi.
 
 - **Doğrudan geçer:** yeni checksum'larıyla birlikte daha yüksek bir sürüm, indirme adresinin içindeki sürüm numarası, açıklama gibi düz metinler ve resmi depolardan ya da kendi whitelist'inden (menü) gelen sıradan bağımlılıklar.
-- **Ajana gider:** tek bir değişiklik bile olsa bunların dışındaki her şey. Örneğin yeni bir indirme adresi veya bakımcı, sürüm değişmeden değişen checksum, değişen derleme kodu veya `.install` betiği ve kendisi kod indirebilen yeni bağımlılıklar (`npm`, `bun`, `curl`, ...).
+- **Ajana gider:** tek bir değişiklik bile olsa bunların dışındaki her şey. Örneğin yeni bir indirme adresi, commit veya bakımcı, sürüm değişmeden değişen checksum, değişen derleme kodu veya `.install` betiği ve kendisi kod indirebilen yeni bağımlılıklar (`npm`, `bun`, `curl`, ...).
 
 Tam liste [docs/DESIGN.md](docs/DESIGN.md#routing-of-changes) içinde (İngilizce).
 
@@ -83,7 +83,7 @@ Bir eşleşme güncellemeyi hemen engeller. Ajana sorulmaz ve manuel mod da bunu
 | Kaynak | Ne için |
 |---|---|
 | Kendi kayıtların (menü) | engellemek istediğin her şey; 2026 AUR saldırılarındaki dört kütüphaneyle başlar |
-| [aur-malware-check](https://github.com/lenucksi/aur-malware-check) | bilinen zararlı AUR paketleri ve kütüphaneler |
+| [aur-malware-check](https://github.com/lenucksi/aur-malware-check) | zararlı, ele geçirilmiş veya spam olarak bildirilen AUR paketleri ve kütüphaneler |
 | [OSV](https://osv.dev) | bir güncellemenin yeni kurduğu her kütüphanenin sorgulanması (npm, bun, pip, cargo, ...); yalnızca adı, ekosistemi ve biliniyorsa sürümü gönderilir |
 
 - **Kayıtlar kendiliğinden çıkmaz.** Bir kaynak bir adı silse bile, sen menüden aksine karar verene kadar engelli kalır.
@@ -144,9 +144,9 @@ Güvendiğin geliştiriciler için menüdeki **Trusted AUR sources** bu beklemey
 
 ## Derleme sandbox'ı ve son kontrol
 
-Onaylanan paketler `makepkg` ile `bwrap` içinde derlenir. Derleme; ev klasörünü, anahtarlığını, SSH anahtarlarını ve gizli GPG anahtarlarını göremez, `sudo` kullanamaz ve derleme sırasında ağa erişemez (bir derleme ağa ihtiyaç duyarsa manuel mod izin verip vermediğini sorar).
+Onaylanan paketler `makepkg` ile `bwrap` içinde derlenir. Derleme; ev klasörünü, anahtarlığını, SSH anahtarlarını ve gizli GPG anahtarlarını göremez, `sudo` kullanamaz ve derleme sırasında ağa erişemez (bir derleme ağa ihtiyaç duyarsa manuel mod izin verip vermediğini sorar). İndirme ve paketin `prepare()` adımı sırasında ağ erişimi vardır.
 
-Ardından derlenen paket kurulu sürümle karşılaştırılır. Yeni bir setuid dosyası, pacman hook'u veya kendiliğinden başlayan servis gibi beklenmeyen bir şey varsa auto mod kurmaz; manuel mod sorar, varsayılan **hayır**. Programların içeriği incelenmez.
+Ardından derlenen paket kurulu sürümle karşılaştırılır. Paketin kendi klasörleri dışında yeni bir dosya ya da yeni veya değişmiş bir pacman hook'u, setuid dosyası veya sistem ayarı varsa auto mod kurmaz; manuel mod sorar, varsayılan **hayır**. Programların içeriği incelenmez.
 
 Programın kendisi de root olarak yalnızca sabit bir listedeki komutları çalıştırabilir.
 
@@ -173,8 +173,10 @@ Güncellemeye başlayan her çalıştırma, hata veya kesinti olsa bile bir rapo
 
 ## Updated
 ### Pacman            ad | eski sürüm | yeni sürüm
-### AUR               ad | eski sürüm | yeni sürüm | yol (direct veya agent)
+### AUR               ad | eski sürüm | yeni sürüm | yol (direct, agent veya you)
 ### Flatpak           ad | eski sürüm | yeni sürüm
+
+## Installed by your decision      kontrolün buna karşı söyledikleri (varsa)
 
 ## Not updated        kaynak | ad | kurulu sürüm | yeni sürüm | neden
 
@@ -200,7 +202,7 @@ AI servisine göre bir paket daha gerekir:
 
 | Servis | Paket | API key |
 |---|---|---|
-| Ember API | `python-anthropic` | evet |
+| Ember API (Meta) | `python-anthropic` | evet |
 | Claude | `python-anthropic` | evet |
 | Gemini | `python-google-genai` | evet |
 | No AI | yok | hayır |
@@ -220,7 +222,7 @@ Aşağıda `cachy-guard`, yukarıdaki komutun yerine geçer.
 
 ```sh
 cachy-guard                # menü
-cachy-guard --baseline     # kurulu AUR paketlerini bir kez kontrol et, hiçbir şey kurmaz
+cachy-guard --baseline     # kurulu AUR paketlerini bir kez kontrol et, hiçbir şey kurmaz (AI servisi gerekir)
 cachy-guard --auto         # sormadan güncelle
 cachy-guard --manual       # her aşamada sor
 cachy-guard --no-backup    # /boot ve Timeshift adımını atla
@@ -228,7 +230,7 @@ cachy-guard --no-backup    # /boot ve Timeshift adımını atla
 
 Önce baseline kontrolünü, sonra bir kez manuel modu çalıştır; auto modu bundan sonra kullan.
 
-Çıkış kodları: `0` tamam, `1` hata, `3` güncellenmeyen bir şey var veya raporda not var, `130` güncelleme başlamadan iptal edildi.
+Çıkış kodları: `0` tamam, `1` hata, `3` güncellenmeyen veya onaylanmayan bir şey ya da raporda not var, `130` güncelleme başlamadan iptal edildi.
 
 Ayarlar `~/.config/cachy-guard/` içindedir. `config.json` içindeki `ignore` listesinde bulunan AUR paketleri, pacman'in `IgnorePkg` ayarındakilere ek olarak atlanır.
 
@@ -253,8 +255,12 @@ Ayarlar `~/.config/cachy-guard/` içindedir. `config.json` içindeki `ignore` li
 python -m pytest
 ```
 
-Ağ, anahtarlık veya root erişimi gerektirmezler. Kodun nasıl düzenlendiği [docs/DESIGN.md](docs/DESIGN.md) içinde anlatılır (İngilizce).
+`python-pytest` gerekir; ağ, anahtarlık veya root erişimi gerekmez. Kodun nasıl düzenlendiği [docs/DESIGN.md](docs/DESIGN.md) içinde anlatılır (İngilizce).
+
+## Güvenlik
+
+Kontrolleri aşmanın bir yolunu bulursan lütfen herkese açık bir issue yerine GitHub'daki **Security > Report a vulnerability** üzerinden gizlice bildir.
 
 ## Lisans
 
-MIT. [LICENSE](LICENSE) dosyasına bak.
+MIT. [LICENSE](LICENSE) dosyasına bak. Bu bağımsız bir projedir, CachyOS veya Arch Linux ile bağlantısı yoktur.

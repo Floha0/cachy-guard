@@ -18,7 +18,7 @@ It covers cyber risk (malware, hijacked packages, malicious libraries). It does 
 - [Build sandbox and final check](#build-sandbox-and-final-check)
 - [Backup: Timeshift and /boot](#backup-timeshift-and-boot)
 - [Report](#report)
-- [Installation](#installation) · [Usage](#usage) · [API key](#api-key) · [Limits](#limits) · [License](#license)
+- [Installation](#installation) · [Usage](#usage) · [API key](#api-key) · [Limits](#limits) · [Security](#security) · [License](#license)
 
 ## How a run works
 
@@ -33,7 +33,7 @@ The program opens a menu (↑↓ and Enter) with the settings. **Continue** asks
 
 | | Auto | Manual |
 |---|---|---|
-| Questions | none, once the AI service and its key are set up | before every stage (except the `/boot` copy) and every AUR package that may be installed |
+| Questions | none after the `sudo` password at the start and unlocking the keyring | before every stage (except the `/boot` copy) and every AUR package that may be installed |
 | Rejected by the agent (or not reviewed, with **No AI**), or unexpected content in the built package | skipped and reported | shown to you, default answer **no** |
 | Blacklisted, critical finding, or check not completed | never installed | never installed, no question |
 | Updates younger than 2 days | wait (see [below](#the-weak-spot-and-trusted-sources)) | no waiting |
@@ -41,7 +41,7 @@ The program opens a menu (↑↓ and Enter) with the settings. **Continue** asks
 
 ## How an AUR update is decided
 
-The new commit is compared with the last one that passed. Every difference becomes a numbered change.
+The new commit is compared with the last one that passed or that you approved. Every difference becomes a numbered change.
 
 ```mermaid
 flowchart TD
@@ -62,17 +62,17 @@ flowchart TD
     H -- no --> I[Installed]
 ```
 
-- The commit is pinned, so exactly what was checked is what gets built.
+- The commit is pinned, so exactly what was checked is what gets built. Upload time and maintainer are read after that.
 - PKGBUILDs are read as text. Nothing from a package is executed during the check.
 - The check fails closed: if the package, OSV or the agent cannot be reached, or an answer is unreadable, the update is not installed.
 - A package that never passed a check goes to the agent as a whole. **Check installed AUR packages once** in the menu does this for all installed packages that have no approved commit yet, and so creates the starting point.
 
 ## Whitelist: what passes without the agent
 
-Most AUR updates only raise a version number. In a sample of 345 past updates of 19 packages, 250 (72%) would have passed without the agent.
+Most AUR updates only raise a version number. In a sample of 345 past updates of 19 packages, 224 (65%) would have passed without the agent.
 
 - **Passes directly:** a higher version with its new checksums, the version number inside a download address, plain text such as the description, and ordinary dependencies from the official repositories or from your own whitelist (menu).
-- **Goes to the agent:** everything else, even if it is only one change. For example a new download address or maintainer, a checksum that changed without a new version, changed build code or `.install` scripts, and new dependencies that can download code themselves (`npm`, `bun`, `curl`, ...).
+- **Goes to the agent:** everything else, even if it is only one change. For example a new download address, commit or maintainer, a checksum that changed without a new version, changed build code or `.install` scripts, and new dependencies that can download code themselves (`npm`, `bun`, `curl`, ...).
 
 The full list is in [docs/DESIGN.md](docs/DESIGN.md#routing-of-changes).
 
@@ -83,7 +83,7 @@ A hit blocks the update at once. The agent is not asked, and manual mode cannot 
 | Source | Used for |
 |---|---|
 | Your own entries (menu) | anything you want to block; starts with four libraries from the 2026 AUR attacks |
-| [aur-malware-check](https://github.com/lenucksi/aur-malware-check) | known malicious AUR packages and libraries |
+| [aur-malware-check](https://github.com/lenucksi/aur-malware-check) | AUR packages and libraries reported as malicious, hijacked or spam |
 | [OSV](https://osv.dev) | lookup of every library that an update newly installs (npm, bun, pip, cargo, ...); only its name, ecosystem and, if known, version are sent |
 
 - **Entries never leave on their own.** If a source drops a name, it stays blocked until you decide otherwise in the menu.
@@ -144,9 +144,9 @@ For developers you trust, **Trusted AUR sources** in the menu removes this wait:
 
 ## Build sandbox and final check
 
-Approved packages are built with `makepkg` inside `bwrap`. The build cannot see your home folder, keyring, SSH keys or private GPG keys, cannot use `sudo`, and has no network while compiling (if a build needs it, manual mode asks whether to allow it).
+Approved packages are built with `makepkg` inside `bwrap`. The build cannot see your home folder, keyring, SSH keys or private GPG keys, cannot use `sudo`, and has no network while compiling (if a build needs it, manual mode asks whether to allow it). Downloading and the package's `prepare()` step do have network access.
 
-The finished package is then compared with the installed version. Something unexpected, such as a new setuid file, pacman hook or automatically started service, is not installed in auto mode; manual mode asks, default **no**. The contents of programs are not examined.
+The finished package is then compared with the installed version. A new file outside the package's own folders, or a new or changed pacman hook, setuid file or system setting, is not installed in auto mode; manual mode asks, default **no**. The contents of programs are not examined.
 
 The program itself can run only a fixed list of commands as root.
 
@@ -173,8 +173,10 @@ Every run that starts updating ends with a report, also after an error or an int
 
 ## Updated
 ### Pacman            name | old version | new version
-### AUR               name | old version | new version | route (direct or agent)
+### AUR               name | old version | new version | route (direct, agent or you)
 ### Flatpak           name | old version | new version
+
+## Installed by your decision      what the check said against it (only if there is any)
 
 ## Not updated        source | name | installed | available | reason
 
@@ -200,7 +202,7 @@ Depending on the AI service, one more package is needed:
 
 | Service | Package | API key |
 |---|---|---|
-| Ember API | `python-anthropic` | yes |
+| Ember API (Meta) | `python-anthropic` | yes |
 | Claude | `python-anthropic` | yes |
 | Gemini | `python-google-genai` | yes |
 | No AI | none | no |
@@ -220,7 +222,7 @@ PYTHONPATH=src python -m cachy_guard.cli
 
 ```sh
 cachy-guard                # menu
-cachy-guard --baseline     # check installed AUR packages once, installs nothing
+cachy-guard --baseline     # check installed AUR packages once, installs nothing (needs an AI service)
 cachy-guard --auto         # update without questions
 cachy-guard --manual       # ask at every stage
 cachy-guard --no-backup    # skip /boot and Timeshift
@@ -228,7 +230,7 @@ cachy-guard --no-backup    # skip /boot and Timeshift
 
 Start with the baseline check, then a manual run, and use auto mode after that.
 
-Exit codes: `0` done, `1` error, `3` something was not updated or the report contains notes, `130` cancelled before updating.
+Exit codes: `0` done, `1` error, `3` something was not updated or approved, or the report contains notes, `130` cancelled before updating.
 
 Settings are in `~/.config/cachy-guard/`. AUR packages in the `ignore` list of `config.json` are left out, in addition to pacman's `IgnorePkg`.
 
@@ -253,8 +255,12 @@ Settings are in `~/.config/cachy-guard/`. AUR packages in the `ignore` list of `
 python -m pytest
 ```
 
-They need no network, keyring or root access. How the code is organised is described in [docs/DESIGN.md](docs/DESIGN.md).
+They need `python-pytest`, but no network, keyring or root access. How the code is organised is described in [docs/DESIGN.md](docs/DESIGN.md).
+
+## Security
+
+Please report a way around the checks privately, through **Security > Report a vulnerability** on GitHub, not in a public issue.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). This is an independent project, not affiliated with CachyOS or Arch Linux.
