@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cachy-guard"
+version = "0.1.0"
+description = "Security-checking update assistant for CachyOS / Arch, focused on AUR packages"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = ["rich", "SecretStorage"]
+
+[project.optional-dependencies]
+claude = ["anthropic>=1"]
+gemini = ["google-genai>=3"]
+test = ["pytest"]
+
+[project.scripts]
+cachy-guard = "cachy_guard.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
