@@ -35,6 +35,7 @@ What the program does and why is described in the [README](../README.md). This f
 | A variable counts as a version only if its value looks like one, does not go down and is not used as a host | The author chooses the name: `_server` ends like a version variable and could hold a new download host. |
 | The model sees every text file the build may use, changed or not | A harmless looking line can start a file that was there before. |
 | AUR updates need a malware list that was downloaded at least once | Otherwise a missing list looks like "nothing found". |
+| Only packages this program installed for a build are removed, never all orphans | An "orphan" can be a tool the user runs by hand. The names are saved at once, so a crash does not lose them. |
 | A built package is installed only with the fingerprint taken before its inspection | What was checked is what gets installed. |
 | Without AI, the agent route is rejected, not opened | Leaving out the reviewer must not make anything easier to install. |
 | One change, one number, one exact answer | A summary answer could hide a change the model did not look at. |
@@ -86,6 +87,7 @@ A file `src/cachy_guard/providers/local_<name>.py` adds an AI service of your ow
 | `privileged.py` | allowlist for root commands |
 | `backup.py`, `boot.py` | Timeshift comparison and snapshot, `/boot` copy |
 | `tools/timeshift_diff.py` | shows by hand what differs from the newest snapshot |
+| `cleanup.py` | removes build tools again, tells when a restart is needed |
 | `flatpak.py`, `report.py` | Flatpak updates, Markdown report |
 | `state.py`, `secrets.py` | settings, approvals, trust, last run, agent notes; keyring |
 | `models.py` | shared types |

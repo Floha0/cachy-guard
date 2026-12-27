@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .models import GuardError
-from .state import cache_dir
+from .state import build_tools, cache_dir
 
 NAME = r"[a-zA-Z0-9@_+][a-zA-Z0-9@._+:-]*"
 DEPENDENCY = re.compile(NAME + r"(?:[<>=]{1,2}[a-zA-Z0-9._+:~-]+)?")
@@ -50,6 +50,11 @@ def pacman_dependencies(deps: list[str], noconfirm: bool) -> list[str]:
 
 def pacman_install(paths: list[Path], noconfirm: bool) -> list[str]:
     return ["pacman", "-U", *(["--noconfirm"] if noconfirm else []), "--", *map(str, paths)]
+
+
+def pacman_remove(names: list[str], noconfirm: bool) -> list[str]:
+    """Without -s and -c: pacman refuses if another package still needs one of them."""
+    return ["pacman", "-Rn", *(["--noconfirm"] if noconfirm else []), "--", *names]
 
 
 def timeshift_list() -> list[str]:
@@ -105,6 +110,9 @@ def _allowed(argv: list[str]) -> bool:
             DEPENDENCY.fullmatch(d) for d in rest)
     if argv[:2] == ["pacman", "-U"]:
         return head in (pacman_install([], False), pacman_install([], True)) and all(map(_is_built_package, rest))
+    if argv[:2] == ["pacman", "-Rn"]:   # only what this program itself installed for a build
+        return head in (pacman_remove([], False), pacman_remove([], True)) and set(rest) <= build_tools() and all(
+            re.fullmatch(NAME, n) for n in rest)
     if argv[0] == "mount":
         uuid = rest[0].removeprefix("/dev/disk/by-uuid/")
         return bool(UUID.fullmatch(uuid)) and any(argv == mount(uuid, kind) for kind in MOUNT_OPTIONS)

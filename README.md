@@ -149,6 +149,8 @@ Approved packages are built with `makepkg` inside `bwrap`. The build cannot see 
 
 The finished package is then compared with the installed version. A new file outside the package's own folders, or a new or changed pacman hook, setuid file or system setting, is not installed in auto mode; manual mode asks, default **no**. The contents of programs are not examined.
 
+Packages that were installed only for a build are removed again at the end (manual mode asks first). Only what this program installed itself is removed, never something you installed or another package needs. If the running kernel or another core part was replaced, the program reminds you to restart.
+
 The program itself can run only a fixed list of commands as root.
 
 ## Backup: Timeshift and /boot

@@ -149,6 +149,8 @@ Onaylanan paketler `makepkg` ile `bwrap` içinde derlenir. Derleme; ev klasörü
 
 Ardından derlenen paket kurulu sürümle karşılaştırılır. Paketin kendi klasörleri dışında yeni bir dosya ya da yeni veya değişmiş bir pacman hook'u, setuid dosyası veya sistem ayarı varsa auto mod kurmaz; manuel mod sorar, varsayılan **hayır**. Programların içeriği incelenmez.
 
+Yalnızca derleme için kurulan paketler en sonda geri silinir (manuel mod önce sorar). Sadece bu programın kendi kurdukları silinir; senin kurduğun veya başka bir paketin ihtiyaç duyduğu hiçbir şey silinmez. Çalışan çekirdek veya sistemin başka bir temel parçası değiştiyse program yeniden başlatmanı hatırlatır.
+
 Programın kendisi de root olarak yalnızca sabit bir listedeki komutları çalıştırabilir.
 
 ## Yedek: Timeshift ve /boot

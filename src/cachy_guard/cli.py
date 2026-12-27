@@ -19,8 +19,8 @@ from pathlib import Path
 from rich.text import Text
 
 from . import (
-    __version__, aur, backup, boot, build, feeds, flatpak, lists, menu, pipeline, privileged, providers,
-    report, state, ui,
+    __version__, aur, backup, boot, build, cleanup, feeds, flatpak, lists, menu, pipeline, privileged,
+    providers, report, state, ui,
 )
 from .models import AurPackage, AurResult, GuardError, RunRecord, Severity, Status, VersionChange
 
@@ -272,7 +272,13 @@ def build_and_install(result: AurResult, auto: bool) -> None:
             return
         if in_repo:
             ui.say("Installing dependencies: " + " ".join(in_repo))
-            build.install_dependencies(in_repo, noconfirm=auto)
+            before = installed_versions()
+            try:
+                build.install_dependencies(in_repo, noconfirm=auto)
+            finally:   # also after Ctrl+C: pacman was allowed to finish
+                now = _or_empty(installed_versions, RunRecord(0, "", ""))
+                if new := now.keys() - before.keys():
+                    state.add_build_tools(new)
         try:
             _attempt(result, auto, offline=True)
         except build.OfflineBuildError as exc:
@@ -342,6 +348,26 @@ def update_aur(packages: list[AurPackage], ctx: pipeline.Context, auto: bool, re
             break
 
 
+def tidy_up(auto: bool, record: RunRecord) -> None:
+    """Remove what was installed only for a build. An error here must not spoil a finished update."""
+    try:
+        tools = state.build_tools()
+        names = cleanup.removable(tools)
+        state.forget_build_tools(tools - set(names))   # in use now, or gone: no longer our business
+        if not names:
+            return
+        ui.step("Packages that were installed only for building")
+        ui.say("  " + ", ".join(names))
+        if not auto and not ui.confirm("Remove them again?", True):
+            state.forget_build_tools(names)
+            return
+        cleanup.remove(names, noconfirm=auto)
+        record.removed = names
+    except (GuardError, OSError) as exc:
+        record.notes.append(str(exc) if isinstance(exc, GuardError) else f"build tools: {type(exc).__name__}")
+        ui.error(record.notes[-1])
+
+
 def _install(result: AurResult, auto: bool, ctx: pipeline.Context) -> None:
     ui.step(f"Building {result.package.pkgbase} in a sandbox")
     try:
@@ -394,6 +420,7 @@ def update(settings: state.Settings, auto: bool, no_backup: bool) -> int:
     if record.left_out:
         ui.say("Left out by an ignore list: " + ", ".join(record.left_out), "yellow")
     if not repo and not packages and not flat:
+        remind(cleanup.restart_reason(()))
         ui.say("No updates found.", "yellow") if record.notes else ui.say("Everything is up to date.", "green")
         return 3 if record.notes else 0
     if not auto:
@@ -429,6 +456,7 @@ def _update_all(
                 ui.error(str(exc))
             if ctx:
                 update_aur(packages, ctx, auto, record)
+            tidy_up(auto, record)
         else:
             why = "the repository update did not complete"
             record.aur = [AurResult(p, detail=why) for p in packages]
@@ -445,6 +473,11 @@ def _update_all(
         finish(settings, record, packages)
 
 
+def remind(why: str) -> None:
+    if why:
+        ui.say(f"Restart the computer when it suits you: {why}", "bold yellow")
+
+
 def finish(settings: state.Settings, record: RunRecord, packages: list[AurPackage]) -> None:
     """The report is written even after an error, so nothing that happened goes unmentioned."""
     listed = {r.package.pkgbase for r in record.aur}
@@ -453,6 +486,7 @@ def finish(settings: state.Settings, record: RunRecord, packages: list[AurPackag
     for result in record.aur:
         if result.status is Status.PENDING:
             result.status, result.detail = Status.CHECK_FAILED, why
+    record.restart = cleanup.restart_reason(p.name for p in record.pacman_updated)
     text = report.render(record)
     ui.console.rule()
     report.show(text)
@@ -463,8 +497,9 @@ def finish(settings: state.Settings, record: RunRecord, packages: list[AurPackag
     except (GuardError, OSError) as exc:
         record.notes.append(f"the report could not be saved: {type(exc).__name__}")   # for the exit code
         ui.error(str(exc) if isinstance(exc, GuardError) else record.notes[-1])
-        return
-    ui.say("Report saved: " + str(path), "green")
+    else:
+        ui.say("Report saved: " + str(path), "green")
+    remind(record.restart)
 
 
 def baseline(settings: state.Settings) -> int:

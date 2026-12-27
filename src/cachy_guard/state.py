@@ -175,6 +175,23 @@ class Trust:
         return maintainer is not None and row.get("maintainer") == maintainer and row.get("sources") == sorted(sources)
 
 
+def build_tools() -> set[str]:
+    """Packages this program installed only for a build and has not removed yet. They are written down
+    at once, so that they are not forgotten after a crash."""
+    names = _read(state_dir() / "build-tools.json").get("names", [])
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise GuardError(f"cannot read {state_dir() / 'build-tools.json'}")
+    return set(names)
+
+
+def add_build_tools(names: Iterable[str]) -> None:
+    _write(state_dir() / "build-tools.json", {"names": sorted(build_tools() | set(names))})
+
+
+def forget_build_tools(names: Iterable[str]) -> None:
+    _write(state_dir() / "build-tools.json", {"names": sorted(build_tools() - set(names))})
+
+
 def news_seen() -> int:
     """Time of the newest Arch news item that was in a report, 0 if there is none."""
     data = _read(state_dir() / "last-run.json")

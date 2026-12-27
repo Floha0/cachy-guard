@@ -162,6 +162,8 @@ class RunRecord:
     flatpak_skipped: list[VersionChange] = field(default_factory=list)
     aur: list[AurResult] = field(default_factory=list)
     left_out: list[str] = field(default_factory=list)      # AUR packages on an ignore list
+    removed: list[str] = field(default_factory=list)       # build tools that were installed only for this run
+    restart: str = ""                                      # why the computer should be restarted
 
 
 class GuardError(Exception):

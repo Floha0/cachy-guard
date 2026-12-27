@@ -264,6 +264,10 @@ def render(record: RunRecord) -> str:
         f"AUR {len(aur_updated)} · Flatpak {len(record.flatpak_updated)}",
         f"- Not updated: {not_count}",
     ]
+    if record.restart:
+        summary.append(f"- **Restart the computer:** {_text(record.restart)}")
+    if record.removed:
+        summary.append(f"- Build tools removed again: {_text(', '.join(record.removed))}")
     if record.left_out:
         summary.append(f"- Left out by an ignore list: {_text(', '.join(record.left_out))}")
     if record.backup.strip():
