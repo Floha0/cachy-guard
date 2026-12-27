@@ -62,6 +62,7 @@ flowchart TD
     H -- hayır --> I[Kurulur]
 ```
 
+- Her AUR güncellemesinde değişen satırlar ekranda gösterilir; güncelleme geçse de beklese de reddedilse de.
 - Commit sabitlenir, yani ne kontrol edildiyse tam olarak o derlenir. Yüklenme zamanı ve bakımcı bundan sonra okunur.
 - PKGBUILD metin olarak okunur. Kontrol sırasında paketten hiçbir şey çalıştırılmaz.
 - Kontrol tamamlanamazsa sonuç "hayır"dır: pakete, OSV'ye veya ajana ulaşılamazsa ya da bir cevap okunamazsa güncelleme kurulmaz.
@@ -190,6 +191,8 @@ Güncellemeye başlayan her çalıştırma, hata veya kesinti olsa bile bir rapo
 ### Check could not be completed
 ### Build failed
 ### Declined by you
+
+## Changes in AUR packages         her AUR güncellemesindeki farklar (yalnızca kaydedilen dosyada)
 ```
 
 ## Kurulum

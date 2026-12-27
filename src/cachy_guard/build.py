@@ -9,6 +9,7 @@ import subprocess
 import tarfile
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -167,6 +168,57 @@ def _kill_group(proc: subprocess.Popen[str]) -> None:
         pass
 
 
+class _Ticker:
+    """Says once a second what is going on, because makepkg is silent during a long download."""
+
+    def __init__(self, what: str, folder: Path, show: Callable[[str], None]) -> None:
+        self.what, self.folder, self.show = what, folder, show
+        self.percent: int | None = None
+        self._done = threading.Event()
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def stop(self) -> None:
+        self._done.set()
+
+    def _files(self) -> dict[str, int]:
+        sizes: dict[str, int] = {}
+        for top, _, names in os.walk(self.folder):
+            for name in names:
+                try:
+                    sizes[os.path.join(top, name)] = os.lstat(os.path.join(top, name)).st_size
+                except OSError:   # renamed or removed in between
+                    pass
+        return sizes
+
+    def _run(self) -> None:
+        start = grown = time.monotonic()
+        before, text = self._files(), ""
+        self.show(f"{self.what}...")
+        while not self._done.wait(1):
+            now, files = time.monotonic(), self._files()
+            growth = {name: size - before.get(name, 0) for name, size in files.items()}
+            name = max(growth, key=growth.__getitem__, default="")
+            if name and growth[name] > 0:
+                grown = now
+                shown = sanitize_line(os.path.relpath(name, self.folder)).removesuffix(".part")
+                percent = f", {self.percent}%" if self.percent is not None else ""
+                text = f"Downloading {shown[:60]}: {_size(files[name])}{percent}, {_size(growth[name])}/s"
+            before = files
+            if not text or now - grown > 5:
+                self.percent = None
+                text = f"{self.what}... {int(now - start) // 60}:{int(now - start) % 60:02}"
+            if not self._done.is_set():
+                self.show(text)
+
+
+def _size(number: float) -> str:
+    for unit in ("B", "kB", "MB"):
+        if number < 1000:
+            return f"{number:.0f} {unit}"
+        number /= 1000
+    return f"{number:.2f} GB"
+
+
 def _run_phase(
     cmd: list[str],
     *,
@@ -174,6 +226,7 @@ def _run_phase(
     offline_phase2: bool,
     log: Callable[[str], None],
     timeout: float | None,
+    ticker: _Ticker | None = None,
 ) -> None:
     try:
         proc = subprocess.Popen(
@@ -207,6 +260,8 @@ def _run_phase(
                     last_error = ": " + sanitize_line(line).strip("=> ")[:200]
                 if not _PROGRESS.match(line):
                     log(sanitize_line(line))
+                elif ticker is not None and (m := re.match(r"\s*(\d{1,3})\s", line)):
+                    ticker.percent = int(m.group(1))
         waited = proc.wait()
     except subprocess.TimeoutExpired:
         _kill_group(proc)
@@ -225,6 +280,8 @@ def _run_phase(
     finally:
         if timer is not None:
             timer.cancel()
+        if ticker is not None:
+            ticker.stop()
     if timed_out.is_set():
         raise GuardError(f"{phase} timed out")
     rc = waited if isinstance(waited, int) else proc.returncode
@@ -430,6 +487,7 @@ def build(
     offline: bool = True,
     log: Callable[[str], None] = print,
     timeout: float | None = 7200,
+    status: Callable[[str], None] | None = None,
 ) -> list[Path]:
     work = Path(work_dir)
     if work.is_symlink():
@@ -486,6 +544,7 @@ def build(
         offline_phase2=False,
         log=log,
         timeout=timeout,
+        ticker=_Ticker("Preparing the sources", work / "sources", status) if status else None,
     )
     _verify_pkg_tree(pkg_dir, snapshot)
     _run_phase(
@@ -499,6 +558,7 @@ def build(
         offline_phase2=offline,
         log=log,
         timeout=timeout,
+        ticker=_Ticker("Building", work / "sources", status) if status else None,
     )
 
     out_dir = work / "out"

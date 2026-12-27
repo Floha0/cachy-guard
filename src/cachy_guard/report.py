@@ -19,6 +19,9 @@ from .models import (
     VersionChange,
 )
 
+MAX_LINES = 1000   # per file
+MAX_WIDTH = 1000
+
 
 def _text(value: object) -> str:
     text = " ".join(ui.clean(str(value)).split())
@@ -373,6 +376,28 @@ def render(record: RunRecord) -> str:
         sections.append("## Reasons\n\n" + "\n\n".join(reason_sections))
 
     return "\n\n".join(sections) + "\n"
+
+
+def changes(record: RunRecord) -> str:
+    """Only for the saved file: the differences of every AUR update. The screen showed them already."""
+    blocks: list[str] = []
+    for result in record.aur:
+        snap = result.snapshot
+        if snap is None:
+            continue
+        blocks.append(f"### {_cell(result.package.pkgbase)}")
+        if not snap.base_approved:
+            blocks.append("first check, there was no approved version to compare with")
+            continue
+        files = ui.diff_files(snap.diff)
+        if not files:
+            blocks.append("no changed files")
+        for name, lines in files:
+            shown = [line if len(line) <= MAX_WIDTH else line[:MAX_WIDTH] + "…" for line in lines[:MAX_LINES]]
+            blocks += [_text(name), _code_block("\n".join(shown), "diff")]
+            if len(lines) > MAX_LINES:
+                blocks.append(f"{len(lines) - MAX_LINES} more lines are not shown")
+    return "\n## Changes in AUR packages\n\n" + "\n\n".join(blocks) + "\n" if blocks else ""
 
 
 def save(text: str, directory: Path, started: int) -> Path:

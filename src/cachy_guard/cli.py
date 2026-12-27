@@ -16,6 +16,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
+from rich.text import Text
+
 from . import (
     __version__, aur, backup, boot, build, feeds, flatpak, lists, menu, pipeline, privileged, providers,
     report, state, ui,
@@ -289,8 +291,10 @@ def _attempt(result: AurResult, auto: bool, offline: bool) -> None:
     root = state.cache_dir() / "build"
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.TemporaryDirectory(dir=root, prefix=f"{package.pkgbase}-", ignore_cleanup_errors=True) as work:
-        paths = build.build(
-            package, snapshot, state.cache_dir() / "git", Path(work), offline=offline, log=lambda line: ui.say(line, "dim"))
+        with ui.console.status("Preparing...") as line_below:
+            paths = build.build(
+                package, snapshot, state.cache_dir() / "git", Path(work), offline=offline,
+                log=lambda line: ui.say(line, "dim"), status=lambda text: line_below.update(Text(ui.clean(text))))
         paths = build.select_installed(paths, package)
         if not paths:
             raise GuardError("the build made no matching package")
@@ -299,7 +303,7 @@ def _attempt(result: AurResult, auto: bool, offline: bool) -> None:
         if found:
             result.findings = found
             result.status, result.detail = Status.BUILT_PACKAGE, ", ".join(dict.fromkeys(f.title for f in found))
-            ui.show_result(result)
+            ui.show_result(result, changes=False)
             for f in found:
                 ui.say(f"  {f.severity.name} {f.title}: {f.excerpt}", "red")
             if any(f.severity >= Severity.CRITICAL for f in found) or not wants_install(result, auto):
@@ -453,7 +457,7 @@ def finish(settings: state.Settings, record: RunRecord, packages: list[AurPackag
     ui.console.rule()
     report.show(text)
     try:
-        path = report.save(text, settings.reports(), record.started)
+        path = report.save(text + report.changes(record), settings.reports(), record.started)
         if record.news:
             state.record_news(max(item.published for item in record.news))
     except (GuardError, OSError) as exc:

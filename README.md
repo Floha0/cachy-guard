@@ -62,6 +62,7 @@ flowchart TD
     H -- no --> I[Installed]
 ```
 
+- The changed lines of every AUR update are shown on the screen, whether it passes, waits or is rejected.
 - The commit is pinned, so exactly what was checked is what gets built. Upload time and maintainer are read after that.
 - PKGBUILDs are read as text. Nothing from a package is executed during the check.
 - The check fails closed: if the package, OSV or the agent cannot be reached, or an answer is unreadable, the update is not installed.
@@ -190,6 +191,8 @@ Every run that starts updating ends with a report, also after an error or an int
 ### Check could not be completed
 ### Build failed
 ### Declined by you
+
+## Changes in AUR packages         the differences of every AUR update (only in the saved file)
 ```
 
 ## Installation

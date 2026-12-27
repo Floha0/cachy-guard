@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import unicodedata
@@ -13,6 +14,8 @@ from rich.text import Text
 from .models import AurResult, Status
 
 console = Console(highlight=False)
+MAX_CHANGED = 60    # lines per package on the screen
+MAX_WIDTH = 300
 
 
 def clean(text: str, multiline: bool = False) -> str:
@@ -64,7 +67,49 @@ def page(text: str) -> None:
         say(text)
 
 
-def show_result(result: AurResult) -> None:
+def diff_files(diff: str) -> list[tuple[str, list[str]]]:
+    """(file, lines from the first "@@" on) for each file of a git diff. Package text cannot forge a
+    heading: inside a file every line starts with " ", "+", "-", "\\" or "@@"."""
+    files: list[tuple[str, list[str]]] = []
+    inside = False
+    for line in diff.split("\n"):
+        if line.startswith("diff --git "):
+            files.append((line.removeprefix("diff --git ").split(" b/", 1)[-1].strip('"'), []))
+            inside = False
+        elif files and (inside or line.startswith("@@")):
+            inside = True
+            files[-1][1].append(line)
+        elif files and line.startswith(("new file", "deleted file", "rename ", "old mode", "new mode")):
+            files[-1][1].append(f"({line})")
+    if any(name == "PKGBUILD" for name, _ in files):   # makes the same change readable once
+        files = [(name, lines) for name, lines in files if name != ".SRCINFO"]
+    return files
+
+
+def show_changes(result: AurResult) -> None:
+    """The changed lines, whatever was decided about them."""
+    snap = result.snapshot
+    if snap is None:
+        return
+    if not snap.base_approved:   # a difference to something that was never checked would only calm the user
+        names = ", ".join(sorted({*snap.files, *snap.binary_files, *snap.symlinks}))
+        say(f"  first check, there is no approved version to compare with: {clean(names)}", "dim")
+        return
+    rows: list[tuple[str, str]] = []
+    for name, lines in diff_files(snap.diff):
+        rows.append((f"  {clean(name)}", "bold"))
+        for line in lines:
+            if line[:1] in ("+", "-", "(") and line[1:].strip():
+                text = line[0] + re.sub(r"\b([0-9a-fA-F]{12})[0-9a-fA-F]{28,}\b", r"\1…", clean(line[1:]).strip())
+                rows.append((f"    {text[:MAX_WIDTH]}{'…' if len(text) > MAX_WIDTH else ''}",
+                             {"+": "green", "-": "red"}.get(line[0], "dim")))
+    for text, style in rows[:MAX_CHANGED] or [("  no changed files", "dim")]:
+        say(text, style)
+    if len(rows) > MAX_CHANGED:
+        say(f"    … {len(rows) - MAX_CHANGED} more lines, see the report", "yellow")
+
+
+def show_result(result: AurResult, changes: bool = True) -> None:
     """One package on the screen; the full reasons are in the report."""
     p = result.package
     label, style = {
@@ -83,6 +128,8 @@ def show_result(result: AurResult) -> None:
     )
     if result.detail:
         say(f"  {clean(result.detail)}", "dim")
+    if changes:
+        show_changes(result)
     for hit in result.hits:
         say(f"  {clean(hit.name)} ({', '.join(hit.sources)}) {clean(hit.where)}", "red")
     for c in result.changes if result.status is Status.NO_AGENT else ():
